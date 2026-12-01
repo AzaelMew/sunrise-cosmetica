@@ -86,6 +86,9 @@ pub struct EntityInfo {
     pub crouching: bool,
     pub local: bool,
     pub slim: bool,
+    /// Shoulder parrots, from the remote player's metadata (`HIDE_WITH_PARROT`).
+    pub parrot_left: bool,
+    pub parrot_right: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -153,7 +156,9 @@ pub struct Store {
     pub bg_rt: Option<RenderTypeRef>,
     /// Cosmetica JWT after a successful login (auth/session work fills it); None = signed out.
     pub jwt: Option<String>,
-    /// Remote players' worn equipment by entity id, when something can read it (else unknown).
+    /// Remote players' worn equipment by entity id: a per-tick snapshot of
+    /// `crate::equipment`, which the mixin helpers fill (the public API only reads the
+    /// local player's equipment).
     pub remote_equipment: HashMap<u32, EntityEquipment>,
 }
 
@@ -165,6 +170,9 @@ pub struct EntityEquipment {
     pub elytra: bool,
     pub legs: bool,
     pub feet: bool,
+    /// A parrot sits on the player's left (`Player.DATA_SHOULDER_LEFT`) or right shoulder.
+    pub parrot_left: bool,
+    pub parrot_right: bool,
 }
 
 impl Store {
