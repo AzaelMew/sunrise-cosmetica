@@ -168,8 +168,16 @@ fn read_entities(host: &mut dyn ClientHost) {
     for (id, name, local) in &drawn {
         let Some(&uuid) = by_name.get(name) else { continue };
         let mut info = EntityInfo { uuid, name: name.clone(), local: *local, ..EntityInfo::default() };
-        // Equipment is only readable for this window's own player on a client.
-        if let Some(e) = host.entity(*id) {
+        // Equipment is only readable for this window's own player through the API; other players'
+        // come from `remote_equipment` when a reader fills it.
+        if let Some(eq) = store().remote_equipment.get(id).copied() {
+            info.head = eq.head;
+            info.chest = eq.chest;
+            info.elytra = eq.elytra;
+            info.legs = eq.legs;
+            info.feet = eq.feet;
+        }
+        if let Some(e) = host.entity(*id).filter(|_| *local) {
             let living = LivingRef::new(e);
             let h: &dyn Host = &*host;
             let slot = |slot: EquipmentSlot| -> Option<String> {

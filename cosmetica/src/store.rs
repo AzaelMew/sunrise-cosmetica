@@ -151,6 +151,20 @@ pub struct Store {
     /// 1x1 translucent black for name-tag backgrounds (vanilla's 25 % background).
     pub bg_created: bool,
     pub bg_rt: Option<RenderTypeRef>,
+    /// Cosmetica JWT after a successful login (auth/session work fills it); None = signed out.
+    pub jwt: Option<String>,
+    /// Remote players' worn equipment by entity id, when something can read it (else unknown).
+    pub remote_equipment: HashMap<u32, EntityEquipment>,
+}
+
+/// Which equipment slots a player has filled, for the accessories' hide flags.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EntityEquipment {
+    pub head: bool,
+    pub chest: bool,
+    pub elytra: bool,
+    pub legs: bool,
+    pub feet: bool,
 }
 
 impl Store {
@@ -171,6 +185,8 @@ impl Store {
             needs_render_types: HashSet::new(),
             bg_created: false,
             bg_rt: None,
+            jwt: None,
+            remote_equipment: HashMap::new(),
         }
     }
 
