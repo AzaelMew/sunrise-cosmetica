@@ -246,6 +246,14 @@ impl EntityRenderLayer for CosmeticsLayer {
         draw: &mut dyn BlockEntityDrawContext,
         stock: &mut dyn StockLayerDraw,
     ) -> Result<(), String> {
+        // A screen's copy of a player (the menus' preview, the inventory): the engine's GUI path
+        // samples only its GUI atlas, so our dynamic textures would come out as garbage there.
+        // Draw the stock layers and leave the cosmetics out until the preview overlay draws them.
+        if store::try_store().is_some_and(|st| !st.entities.contains_key(&entity.id)) {
+            let _ = stock.draw_stock_layer(StockLayer::Cape);
+            let _ = stock.draw_stock_layer(StockLayer::Wings);
+            return Ok(());
+        }
         let plan = plan(entity);
         let has_cloak = plan.as_ref().is_some_and(|p| p.cloak.is_some());
         let has_elytra_tex = plan.as_ref().is_some_and(|p| p.elytra_tex.is_some() || p.cloak.is_some());
