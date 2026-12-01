@@ -61,16 +61,16 @@ pub fn register_config_screen(r: &mut dyn Registrar) {
 ///
 /// TODO(integrator): call the real sign-in here (fill `store().jwt` when it succeeds).
 pub fn request_login(host: &mut dyn ClientHost) -> String {
-    ui().say(host, "Sign-in is not wired up yet; the account session is a separate step.", true);
-    "sign-in is not available yet".to_owned()
+    crate::session::login(host);
+    "signing in".to_owned()
 }
 
 /// Placeholder for "sign out": the auth task owns clearing the session.
 ///
 /// TODO(integrator): call the real sign-out here (clear `store().jwt` and the cached session).
 pub fn request_logout(host: &mut dyn ClientHost) -> String {
-    ui().say(host, "Sign-out is not wired up yet; the account session is a separate step.", true);
-    "sign-out is not available yet".to_owned()
+    crate::session::logout(host);
+    "signed out".to_owned()
 }
 
 // ------------------------------------------------------------------ screen_init_post
