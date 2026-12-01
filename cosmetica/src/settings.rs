@@ -34,6 +34,10 @@ pub fn load(dir: &Path) -> Settings {
             *get(&mut s) = v;
         }
     }
+    // Sign-in is opt-in and lives beside the display toggles; `/cosmetica login` turns it on.
+    if let Some(v) = map.get("auto_login").and_then(|v| v.as_bool()) {
+        s.auto_login = v;
+    }
     s
 }
 
@@ -43,10 +47,23 @@ pub fn save(dir: &Path, s: &Settings) -> std::io::Result<()> {
     for (name, _, get) in FIELDS {
         map.insert((*name).to_owned(), serde_json::Value::Bool(*get(&mut s)));
     }
+    map.insert("auto_login".to_owned(), serde_json::Value::Bool(s.auto_login));
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join("settings.json.part");
     std::fs::write(&tmp, serde_json::to_vec_pretty(&serde_json::Value::Object(map)).unwrap_or_default())?;
     std::fs::rename(tmp, file(dir))
+}
+
+/// Turn `auto_login` on or off and write the settings file. Called by the sign-in commands.
+pub fn save_auto_login(dir: &Path, on: bool) {
+    let settings = {
+        let mut st = store::store();
+        st.settings.auto_login = on;
+        st.settings.clone()
+    };
+    if let Err(e) = save(dir, &settings) {
+        eprintln!("cosmetica: could not save auto login: {e}");
+    }
 }
 
 fn say(host: &mut dyn ClientHost, msg: String) {
@@ -87,7 +104,10 @@ pub fn register_commands(out: &mut Vec<ClientCommandRegistration>) {
             for (name, desc, get) in FIELDS {
                 l.push(format!("  {name} ({desc}): {}", if *get(&mut st.settings) { "on" } else { "off" }));
             }
+            drop(st);
+            l.extend(crate::session::describe());
             l.push("/cosmetica <setting> [on|off], /cosmetica reload".into());
+            l.push("/cosmetica login | logout | account | auto_login on|off".into());
             l
         };
         for line in lines {
@@ -100,9 +120,62 @@ pub fn register_commands(out: &mut Vec<ClientCommandRegistration>) {
         say(host, "reloading everyone's cosmetics".into());
         Some(1)
     }));
+    // Sign-in: opt-in, its own state machine (see `session.rs`).
+    out.push(Command::new("cosmetica login").executes_client(|host, _| {
+        crate::session::login(host);
+        Some(1)
+    }));
+    out.push(Command::new("cosmetica logout").executes_client(|host, _| {
+        crate::session::logout(host);
+        Some(1)
+    }));
+    out.push(Command::new("cosmetica account").executes_client(|host, _| {
+        for line in crate::session::describe() {
+            say(host, line);
+        }
+        Some(1)
+    }));
+    out.push(Command::new("cosmetica auto_login on").executes_client(|host, _| {
+        set_auto_login(host, true);
+        Some(1)
+    }));
+    out.push(Command::new("cosmetica auto_login off").executes_client(|host, _| {
+        set_auto_login(host, false);
+        Some(1)
+    }));
     for (i, (name, _, _)) in FIELDS.iter().enumerate() {
         out.push(Command::new(&format!("cosmetica {name}")).executes_client(move |host, _| set_field(host, i, None)));
         out.push(Command::new(&format!("cosmetica {name} on")).executes_client(move |host, _| set_field(host, i, Some(true))));
         out.push(Command::new(&format!("cosmetica {name} off")).executes_client(move |host, _| set_field(host, i, Some(false))));
+    }
+}
+
+/// `/cosmetica auto_login on|off`: remember (or stop remembering) the stored session.
+fn set_auto_login(host: &mut dyn ClientHost, on: bool) {
+    let dir = {
+        let mut st = store::store();
+        st.settings.auto_login = on;
+        st.cache_dir.as_ref().and_then(|c| c.parent().map(Path::to_path_buf))
+    };
+    match dir {
+        Some(dir) => {
+            let settings = store::store().settings.clone();
+            match save(&dir, &settings) {
+                Ok(()) => say(
+                    host,
+                    format!(
+                        "auto login {} — {}",
+                        if on { "on" } else { "off" },
+                        if on {
+                            "the stored session is reused on start"
+                        } else {
+                            "you will need /cosmetica login after a restart"
+                        }
+                    ),
+                ),
+                Err(e) => say(host, format!("auto login {} (not saved: {e})", if on { "on" } else { "off" })),
+            }
+        }
+        None => say(host, "no config folder yet".into()),
     }
 }

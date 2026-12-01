@@ -100,6 +100,9 @@ pub struct Settings {
     pub show_prefix_suffix: bool,
     pub show_own: bool,
     pub hide_vanilla_capes: bool,
+    /// Sign in to Cosmetica on start with the stored JWT (`/cosmetica login` sets it). Off until
+    /// the user asks; see `session.rs`.
+    pub auto_login: bool,
 }
 
 impl Default for Settings {
@@ -115,6 +118,7 @@ impl Default for Settings {
             show_prefix_suffix: true,
             show_own: true,
             hide_vanilla_capes: false,
+            auto_login: false,
         }
     }
 }
@@ -461,7 +465,10 @@ fn run_job(api: &Api, cache: Option<&std::path::Path>, job: Job) -> JobResult {
             let result = api
                 .player(&id)
                 .map(|r| r.map(|r| cosmetics::from_response(&r)))
-                .map_err(|e| format!("{e:?}"));
+                .map_err(|e| {
+                    crate::session::on_api_error(&e);
+                    format!("{e:?}")
+                });
             JobResult::Player { uuid, result }
         }
         Job::Texture { url } => {

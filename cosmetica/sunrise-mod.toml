@@ -9,3 +9,15 @@ side = "client"
 [native]
 game = "26.3"
 sunrise = "ba1f24e4ad41246b558230aa665539dc768b1287"
+# horizon-mixins comes from the pinned SDK (left out), as the manifest documents.
+
+# The engine's Minecraft session is only reachable from the game crate, so a per-frame game-crate
+# function hands it over: `client_tick_steps` is the client's tick loop for one frame
+# (Minecraft.runTick's tick loop), called every rendered frame, menus included. The helper reads
+# `sunrise_client::auth::current()` and calls `mod_cosmetica::session::offer`, which keeps the
+# token in memory and ignores a session it already has.
+[[native.mixin]]
+id = "session-offer"
+target = "sunrise_client::game::client_tick_steps::Game<'_>::client_tick_steps"
+kind = "HEAD"
+helper = "src/mixins/session_offer.rs"
