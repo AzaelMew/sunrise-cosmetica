@@ -1,0 +1,14 @@
+[package]
+name = "cosmetica_auth_work"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+sha1 = "0.10"
+rsa = "0.9"
+base64 = "0.22"
+getrandom = "0.2"
+tungstenite = { version = "0.26", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }

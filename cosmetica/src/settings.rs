@@ -1,0 +1,108 @@
+//! Local settings (`<config>/cosmetica/settings.json`) and the `/cosmetica` client command.
+//! Java: config/cosmetica/cosmetica.properties + the Cosmetica Settings screen.
+
+use crate::store::{self, Settings};
+use mod_api::*;
+use std::path::{Path, PathBuf};
+
+type Field = (&'static str, &'static str, fn(&mut Settings) -> &mut bool);
+
+/// (command name, description, accessor). Names follow the Java settings screen.
+pub const FIELDS: &[Field] = &[
+    ("capes", "Cosmetica capes and elytras", |s| &mut s.show_capes),
+    ("accessories", "all accessories", |s| &mut s.show_accessories),
+    ("hats", "hats", |s| &mut s.show_hats),
+    ("shoulder_buddies", "shoulder buddies", |s| &mut s.show_shoulder_buddies),
+    ("back_blings", "back blings", |s| &mut s.show_back_blings),
+    ("lore", "lore lines", |s| &mut s.show_lore),
+    ("icons", "name tag icons", |s| &mut s.show_icons),
+    ("prefix_suffix", "name prefixes and suffixes", |s| &mut s.show_prefix_suffix),
+    ("own", "your own cosmetics", |s| &mut s.show_own),
+    ("hide_vanilla_capes", "hide capes that are not Cosmetica's", |s| &mut s.hide_vanilla_capes),
+];
+
+fn file(dir: &Path) -> PathBuf {
+    dir.join("settings.json")
+}
+
+pub fn load(dir: &Path) -> Settings {
+    let mut s = Settings::default();
+    let Ok(text) = std::fs::read_to_string(file(dir)) else { return s };
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&text) else { return s };
+    for (name, _, get) in FIELDS {
+        if let Some(v) = map.get(*name).and_then(|v| v.as_bool()) {
+            *get(&mut s) = v;
+        }
+    }
+    s
+}
+
+pub fn save(dir: &Path, s: &Settings) -> std::io::Result<()> {
+    let mut s = s.clone();
+    let mut map = serde_json::Map::new();
+    for (name, _, get) in FIELDS {
+        map.insert((*name).to_owned(), serde_json::Value::Bool(*get(&mut s)));
+    }
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join("settings.json.part");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&serde_json::Value::Object(map)).unwrap_or_default())?;
+    std::fs::rename(tmp, file(dir))
+}
+
+fn say(host: &mut dyn ClientHost, msg: String) {
+    let _ = host.chat_line(Text::literal(format!("[Cosmetica] {msg}")));
+}
+
+fn set_field(host: &mut dyn ClientHost, idx: usize, value: Option<bool>) -> Option<i32> {
+    let (name, desc, get) = FIELDS[idx];
+    let (now, dir) = {
+        let mut st = store::store();
+        let v = get(&mut st.settings);
+        *v = value.unwrap_or(!*v);
+        let now = *v;
+        (now, st.cache_dir.as_ref().and_then(|c| c.parent().map(Path::to_path_buf)))
+    };
+    let saved = match dir {
+        Some(d) => {
+            let s = store::store().settings.clone();
+            save(&d, &s).map_err(|e| e.to_string())
+        }
+        None => Err("no config folder yet".into()),
+    };
+    match saved {
+        Ok(()) => say(host, format!("{desc}: {}", if now { "shown" } else { "hidden" })),
+        Err(e) => say(host, format!("{desc}: {} (not saved: {e})", if now { "shown" } else { "hidden" })),
+    }
+    let _ = name;
+    Some(1)
+}
+
+pub fn register_commands(out: &mut Vec<ClientCommandRegistration>) {
+    out.push(Command::new("cosmetica").executes_client(|host, _| {
+        let lines: Vec<String> = {
+            let mut st = store::store();
+            let players = st.players.len();
+            let textures = st.textures.len();
+            let mut l = vec![format!("{players} players known, {textures} textures. Settings:")];
+            for (name, desc, get) in FIELDS {
+                l.push(format!("  {name} ({desc}): {}", if *get(&mut st.settings) { "on" } else { "off" }));
+            }
+            l.push("/cosmetica <setting> [on|off], /cosmetica reload".into());
+            l
+        };
+        for line in lines {
+            say(host, line);
+        }
+        Some(1)
+    }));
+    out.push(Command::new("cosmetica reload").executes_client(|host, _| {
+        store::store().invalidate_all();
+        say(host, "reloading everyone's cosmetics".into());
+        Some(1)
+    }));
+    for (i, (name, _, _)) in FIELDS.iter().enumerate() {
+        out.push(Command::new(&format!("cosmetica {name}")).executes_client(move |host, _| set_field(host, i, None)));
+        out.push(Command::new(&format!("cosmetica {name} on")).executes_client(move |host, _| set_field(host, i, Some(true))));
+        out.push(Command::new(&format!("cosmetica {name} off")).executes_client(move |host, _| set_field(host, i, Some(false))));
+    }
+}

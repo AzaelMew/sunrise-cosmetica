@@ -1,0 +1,15 @@
+[package]
+name = "mod-cosmetica"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# The pinned SDK's API crate, fetched into .sunrise/sdk/ by any `cargo sunrise-mod` command. Any other
+# registry dependency is pinned in Cargo.lock by `cargo sunrise-mod build`.
+sunrise-mod-api = { path = ".sunrise/sdk/api/crates/sunrise-mod-api" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+png = "0.18"
+image-webp = "0.2"
+gif = "0.13"

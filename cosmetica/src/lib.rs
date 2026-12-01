@@ -1,0 +1,319 @@
+//! Cosmetica for Sunrise: an unofficial port of Cosmetica (Cosmetica-cc/Cosmetica-2, Apache-2.0).
+//! Shows Cosmetica capes, elytras, accessories (hats, shoulder buddies, back bling), icons,
+//! lore and name prefixes/suffixes on players.
+
+mod api;
+mod cape;
+mod cosmetics;
+mod image;
+mod model;
+mod nametag;
+mod render;
+mod settings;
+mod store;
+
+
+use mod_api::*;
+use std::sync::Arc;
+use std::time::Instant;
+use store::{EntityInfo, JobResult, TexState, Texture, store};
+
+#[derive(Default)]
+struct Mod;
+
+fn texture_ready(host: &dyn ClientHost, tex: &store::TexEntry, w: u32, h: u32) -> Option<Texture> {
+    let assets = host.render_assets();
+    let cut = assets.entity_cutout(&tex.id).ok()?;
+    let tr = assets.entity_translucent(&tex.id).ok()?;
+    let frames = tex.pixels.as_ref().map_or(1, |d| d.frames.max(1)) * tex.api_frames.max(1);
+    Some(Texture { rt_cutout: cut, rt_translucent: tr, width: w, height: h, frames, v_scale: tex.v_scale })
+}
+
+/// Apply worker results on the client thread: uploads, models, player data.
+fn apply_results(host: &mut dyn ClientHost) {
+    let results = std::mem::take(&mut store().results);
+    if results.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    for r in results {
+        match r {
+            JobResult::Player { uuid, result } => {
+                let mut st = store();
+                let ready = match result {
+                    Ok(Some(c)) => Some(Arc::new(c)),
+                    Ok(None) => Some(Arc::new(cosmetics::PlayerCosmetics::default())),
+                    Err(e) => {
+                        eprintln!("cosmetica: lookup failed for {}: {e}", store::uuid_dashed(uuid));
+                        None
+                    }
+                };
+                if let Some(p) = st.players.get_mut(&uuid) {
+                    match &ready {
+                        Some(c) => {
+                            p.cosmetics = store::Fetch::Ready(c.clone());
+                            p.previous = None;
+                        }
+                        None => p.cosmetics = store::Fetch::Failed(now),
+                    }
+                    p.fetched = now;
+                }
+                if let Some(c) = ready {
+                    st.want_assets(&c);
+                }
+            }
+            JobResult::Model { key, result } => {
+                let mut st = store();
+                let v = match result {
+                    Ok(m) => store::Fetch::Ready(Arc::new(m)),
+                    Err(e) => {
+                        eprintln!("cosmetica: model {} failed: {e}", key.0);
+                        store::Fetch::Failed(now)
+                    }
+                };
+                st.models.insert(key, v);
+            }
+            JobResult::Texture { url, result } => {
+                let mut st = store();
+                let Some(entry) = st.textures.get_mut(&url) else { continue };
+                match result {
+                    Ok(decoded) => {
+                        let decoded = if entry.is_cape {
+                            // A cape's API frame count is a tile sheet: lay out each tile.
+                            let tiles = decoded.frames.max(1) * entry.api_frames.max(1);
+                            let (img, _, v_scale) = image::cape_layout(decoded.image, tiles);
+                            entry.v_scale = v_scale;
+                            image::Decoded { image: img, frames: decoded.frames, delays_ms: decoded.delays_ms }
+                        } else {
+                            decoded
+                        };
+                        let (w, h) = (decoded.image.width, decoded.image.height);
+                        let up = host.create_dynamic_texture(&entry.id, w, h, &decoded.image.data);
+                        let up = match up {
+                            Err(DynamicTextureError::NameTaken) => {
+                                host.update_dynamic_texture(&entry.id, w, h, &decoded.image.data)
+                            }
+                            other => other,
+                        };
+                        match up {
+                            Ok(()) => {
+                                entry.pixels = Some(Arc::new(decoded));
+                                entry.state = match texture_ready(host, entry, w, h) {
+                                    Some(t) => TexState::Ready(t),
+                                    None => TexState::Decoded,
+                                };
+                            }
+                            Err(e) => {
+                                eprintln!("cosmetica: texture upload failed for {url}: {e:?}");
+                                entry.state = TexState::Failed;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("cosmetica: texture {url} failed: {e}");
+                        entry.state = TexState::Failed;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Re-make render types after a resource reload (they go stale) or a late `Decoded`.
+fn refresh_render_types(host: &dyn ClientHost) {
+    let mut st = store();
+    for entry in st.textures.values_mut() {
+        if let (Some(px), TexState::Decoded | TexState::Ready(_)) = (&entry.pixels, &entry.state) {
+            let (w, h) = (px.image.width, px.image.height);
+            if let Some(t) = texture_ready(host, entry, w, h) {
+                entry.state = TexState::Ready(t);
+            }
+        }
+    }
+}
+
+pub fn bg_id() -> Identifier {
+    Identifier::from_parts("cosmetica", "nametag_bg").expect("valid identifier")
+}
+
+/// The name-tag background texture: one translucent black pixel (alpha 0x40, vanilla's 25 %).
+fn ensure_background(host: &mut dyn ClientHost) {
+    let mut st = store();
+    if !st.bg_created {
+        match host.create_dynamic_texture(&bg_id(), 1, 1, &[0, 0, 0, 0x40]) {
+            Ok(()) | Err(DynamicTextureError::NameTaken) => st.bg_created = true,
+            Err(_) => return,
+        }
+    }
+    if st.bg_rt.is_none() {
+        st.bg_rt = host.render_assets().entity_translucent(&bg_id()).ok();
+    }
+}
+
+/// Read uuid and equipment for every player drawn since the last tick.
+fn read_entities(host: &mut dyn ClientHost) {
+    let drawn: Vec<(u32, String, bool)> = {
+        let st = store();
+        st.drawn.iter().map(|(id, (n, l))| (*id, n.clone(), *l)).collect()
+    };
+    // A client cannot read a remote player's uuid from its entity; the tab list has it by name.
+    let mut by_name: std::collections::HashMap<String, u128> = std::collections::HashMap::new();
+    if let Ok(Some(tab)) = host.client_session().client_tab_list() {
+        let _ = tab.visit_entries(&mut |e| {
+            by_name.insert(e.name().to_owned(), e.uuid());
+            std::ops::ControlFlow::Continue(())
+        });
+    }
+    let mut infos = Vec::with_capacity(drawn.len());
+    for (id, name, local) in &drawn {
+        let Some(&uuid) = by_name.get(name) else { continue };
+        let mut info = EntityInfo { uuid, name: name.clone(), local: *local, ..EntityInfo::default() };
+        // Equipment is only readable for this window's own player on a client.
+        if let Some(e) = host.entity(*id) {
+            let living = LivingRef::new(e);
+            let h: &dyn Host = &*host;
+            let slot = |slot: EquipmentSlot| -> Option<String> {
+                living.with_equipment(h, slot, |v| v.item()).and_then(|k| k.id(h).map(str::to_owned))
+            };
+            let chest = slot(EquipmentSlot::Chest);
+            info.head = slot(EquipmentSlot::Head).is_some();
+            info.elytra = chest.as_deref().is_some_and(|i| i.ends_with("elytra"));
+            info.chest = chest.is_some();
+            info.legs = slot(EquipmentSlot::Legs).is_some();
+            info.feet = slot(EquipmentSlot::Feet).is_some();
+        }
+        infos.push((*id, info));
+    }
+    let now = Instant::now();
+    let mut st = store();
+    for (id, info) in infos {
+        if let Some(p) = st.players.get_mut(&info.uuid) {
+            p.last_drawn = now;
+        }
+        if info.local {
+            st.local_uuid = Some(info.uuid);
+        }
+        st.entities.insert(id, info);
+    }
+    // Entities not drawn this tick keep their info for a while (they can pop back into view);
+    // bound the map so a long session doesn't grow it.
+    if st.entities.len() > 512 {
+        let drawn_ids: std::collections::HashSet<u32> = drawn.iter().map(|d| d.0).collect();
+        st.entities.retain(|id, _| drawn_ids.contains(id));
+    }
+    st.drawn.clear();
+}
+
+/// Release textures nobody references (every ~30 s).
+fn gc_textures(host: &mut dyn ClientHost) {
+    let mut st = store();
+    if st.tick % 600 != 0 {
+        return;
+    }
+    let keep = st.referenced_textures();
+    let dead: Vec<String> = st.textures.keys().filter(|u| !keep.contains(*u)).cloned().collect();
+    for url in dead {
+        if let Some(e) = st.textures.remove(&url) {
+            if matches!(e.state, TexState::Ready(_) | TexState::Decoded) {
+                let _ = host.release_dynamic_texture(&e.id);
+            }
+        }
+    }
+}
+
+#[mod_api::sunrise_mod]
+impl Hooks for Mod {
+    fn register_entity_layers(&self, _context: &RegistrationContext, event: &mut RegisterEntityLayersEvent<'_>) {
+        let layer = Arc::new(render::CosmeticsLayer);
+        for m in [PlayerModel::Wide, PlayerModel::Slim] {
+            let target = LayerTarget::Player(m);
+            // Our layer redraws the stock cape/wings for players without a Cosmetica one.
+            for stock in [StockLayer::Cape, StockLayer::Wings] {
+                if event.layers.stock_layers(&target).contains(&stock) {
+                    let _ = event.layers.hide(target.clone(), stock);
+                }
+            }
+            if let Err(e) = event.layers.add(target, layer.clone()) {
+                eprintln!("cosmetica: could not add the layer: {e:?}");
+            }
+        }
+    }
+
+    fn client_resources_reloaded(&self, context: &dyn ClientReloadHost, _event: &mut ClientResourcesReloadedEvent) {
+        let mut st = store();
+        st.reload_generation += 1;
+        let assets = context.render_assets();
+        st.bg_rt = assets.entity_translucent(&bg_id()).ok();
+        for entry in st.textures.values_mut() {
+            if let (Some(px), TexState::Ready(_) | TexState::Decoded) = (&entry.pixels, &entry.state) {
+                let (w, h) = (px.image.width, px.image.height);
+                let frames = px.frames.max(1) * entry.api_frames.max(1);
+                entry.state = match (assets.entity_cutout(&entry.id), assets.entity_translucent(&entry.id)) {
+                    (Ok(c), Ok(t)) => TexState::Ready(Texture { rt_cutout: c, rt_translucent: t, width: w, height: h, frames, v_scale: entry.v_scale }),
+                    _ => TexState::Decoded,
+                };
+            }
+        }
+    }
+
+    fn render_player_pre(&self, _host: &dyn ClientHost, event: &mut RenderPlayerPreEvent<'_>) -> Flow {
+        if let Some(mut st) = store::try_store() {
+            st.drawn.insert(event.player.id, (event.who.name.to_owned(), event.who.local));
+        }
+        Flow::Continue
+    }
+
+    fn render_name_tag_can_render(&self, _host: &dyn ClientHost, event: &mut RenderNameTagCanRenderEvent<'_>) {
+        if event.kind != "minecraft:player" || !event.visible {
+            return;
+        }
+        let Some(st) = store::try_store() else { return };
+        if !st.settings.show_prefix_suffix {
+            return;
+        }
+        let Some(info) = st.entities.get(&event.entity_id) else { return };
+        let Some(c) = st.cosmetics(info.uuid) else { return };
+        if c.prefix.is_empty() && c.suffix.is_empty() {
+            return;
+        }
+        if let Some(name) = event.text.as_ref() {
+            *event.text = Some(format!("{}{}{}", c.prefix, name, c.suffix));
+        }
+    }
+
+    fn render_name_tag_do_render(&self, _host: &dyn ClientHost, event: &mut RenderNameTagDoRenderEvent<'_>) -> Flow {
+        nametag::on_name_line(event.entity_id, event.kind, event.line, event.content, event.attachment, event.draw);
+        Flow::Continue
+    }
+
+    fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
+        {
+            let mut st = store();
+            st.tick += 1;
+            if st.cache_dir.is_none() {
+                let dir = host.config_dir().join("cosmetica");
+                st.settings = settings::load(&dir);
+                st.cache_dir = Some(dir.join("cache"));
+            }
+        }
+        ensure_background(host);
+        read_entities(host);
+        apply_results(host);
+        if store().tick % 20 == 0 {
+            refresh_render_types(host);
+        }
+        store().schedule_players(Instant::now());
+        gc_textures(host);
+    }
+
+    fn client_player_logging_out(&self, _host: &mut dyn ClientHost, _event: &mut ClientPlayerLoggingOutEvent) {
+        let mut st = store();
+        st.entities.clear();
+        st.drawn.clear();
+        render::clear_motions();
+    }
+
+    fn register_client_commands(&self, _host: &mut dyn ClientHost, event: &mut RegisterClientCommandsEvent<'_>) {
+        settings::register_commands(event.commands);
+    }
+}

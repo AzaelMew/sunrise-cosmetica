@@ -1,0 +1,5 @@
+work/*/target/
+work/*/Cargo.lock
+cosmetica/target/
+cosmetica/.sunrise/
+probe/

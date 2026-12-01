@@ -1,0 +1,275 @@
+//! The player layer: accessories (hats, shoulder buddies, back bling), capes and elytras.
+//! Runs inside the engine's draw with no host: everything comes from the store.
+
+use crate::cape::{self, CapeMotion};
+use crate::cosmetics::{self, AccessoryInstance, Attachment, PlayerCosmetics};
+use crate::model::{self, Mat4, Quad};
+use crate::store::{self, EntityInfo, Texture};
+use mod_api::*;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+pub struct CosmeticsLayer;
+
+/// Per-entity cape chase state, owned by the draw (frames, not ticks).
+fn motions() -> &'static Mutex<HashMap<u32, CapeMotion>> {
+    static M: OnceLock<Mutex<HashMap<u32, CapeMotion>>> = OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+pub fn forget_motion(id: u32) {
+    if let Ok(mut m) = motions().lock() {
+        m.remove(&id);
+    }
+}
+
+pub fn clear_motions() {
+    if let Ok(mut m) = motions().lock() {
+        m.clear();
+    }
+}
+
+/// Everything one draw needs, copied out of the store so the lock is released before drawing.
+struct Plan {
+    info: EntityInfo,
+    cosmetics: std::sync::Arc<PlayerCosmetics>,
+    accessories: Vec<(AccessoryInstance, std::sync::Arc<model::BakedModel>, Texture)>,
+    cloak: Option<Texture>,
+    elytra_tex: Option<Texture>,
+    cape_hidden_stock: bool,
+    tick: u64,
+}
+
+fn plan(entity_id: u32) -> Option<Plan> {
+    let st = store::try_store()?;
+    let info = st.entities.get(&entity_id)?.clone();
+    if info.local && !st.settings.show_own {
+        return None;
+    }
+    let cosmetics = st.cosmetics(info.uuid)?;
+    let s = &st.settings;
+    let mut accessories = Vec::new();
+    if s.show_accessories {
+        for a in &cosmetics.accessories {
+            if !accessory_kind_enabled(s, a) {
+                continue;
+            }
+            if let (Some(m), Some(t)) = (st.model(&a.model_url, a.uses_uv_rotations), st.texture(&a.texture_url)) {
+                accessories.push((a.clone(), m, t));
+            }
+        }
+    }
+    let cloak = if s.show_capes { cosmetics.cloak.as_ref().and_then(|c| st.texture(&c.texture_url)) } else { None };
+    let elytra_tex = if s.show_capes {
+        cosmetics.elytra.as_ref().and_then(|c| st.texture(&c.texture_url))
+    } else {
+        None
+    };
+    Some(Plan {
+        info,
+        cosmetics: cosmetics.clone(),
+        accessories,
+        cloak,
+        elytra_tex,
+        cape_hidden_stock: s.hide_vanilla_capes,
+        tick: st.tick,
+    })
+}
+
+fn accessory_kind_enabled(s: &store::Settings, a: &AccessoryInstance) -> bool {
+    // Cosmetica's own split: hats on the head, back bling on the body with z >= 0 is not
+    // distinguishable from the API, so use the attachment only (Java: Accessory type).
+    match a.attachment {
+        Attachment::Head => s.show_hats,
+        _ => s.show_shoulder_buddies && s.show_back_blings,
+    }
+}
+
+/// Model-root frame: vanilla model space (y down, texels/16 = blocks).
+fn enter_model_root(draw: &mut dyn BlockEntityDrawContext) {
+    draw.scale([1.0, -1.0, -1.0]);
+    draw.translate([0.0, -1.501, 0.0]);
+}
+
+/// Compose a part's chain from the root down into the draw stack.
+fn enter_part(draw: &mut dyn BlockEntityDrawContext, body: &dyn FrameModel, name: &str) -> Option<bool> {
+    let part = body.part(name)?;
+    let mut chain = vec![part];
+    let mut cur = part.parent;
+    while let Some(i) = cur {
+        let p = body.part_at(i)?;
+        chain.push(p);
+        cur = p.parent;
+    }
+    for p in chain.iter().rev() {
+        let q = p.local_pose;
+        draw.translate([q[0] / 16.0, q[1] / 16.0, q[2] / 16.0]);
+        if q[5] != 0.0 {
+            draw.rotate_about([0.0, 0.0, 1.0], q[5].to_degrees(), [0.0; 3]);
+        }
+        if q[4] != 0.0 {
+            draw.rotate_about([0.0, 1.0, 0.0], q[4].to_degrees(), [0.0; 3]);
+        }
+        if q[3] != 0.0 {
+            draw.rotate_about([1.0, 0.0, 0.0], q[3].to_degrees(), [0.0; 3]);
+        }
+        if q[6] != 1.0 || q[7] != 1.0 || q[8] != 1.0 {
+            draw.scale([q[6], q[7], q[8]]);
+        }
+    }
+    Some(part.visible)
+}
+
+/// Animation frame for a texture, Java CosmeticaTexture tick loop (counter per client tick).
+fn frame_of(tex: &Texture, ticks_per_frame: u32, tick: u64) -> u32 {
+    if tex.frames <= 1 {
+        return 0;
+    }
+    ((tick / ticks_per_frame.max(1) as u64) % tex.frames as u64) as u32
+}
+
+fn draw_quads(
+    draw: &mut dyn BlockEntityDrawContext,
+    rt: RenderTypeRef,
+    quads: &[Quad],
+    scale: f32,
+    frame: u32,
+    frames: u32,
+    v_scale: f32,
+    tint: u32,
+) {
+    let frames = frames.max(1) as f32;
+    let f = frame as f32;
+    for q in quads {
+        let corners = q.pos.map(|p| [p[0] * scale, p[1] * scale, p[2] * scale]);
+        let uv = q.uv.map(|[u, v]| [u, (f + v * v_scale) / frames]);
+        draw.textured_quad(rt, corners, uv, tint);
+    }
+}
+
+fn hidden_by_equipment(a: &AccessoryInstance, info: &EntityInfo, cloak_drawn: bool) -> bool {
+    let f = a.flags;
+    (f & cosmetics::HIDE_WITH_HELMET != 0 && info.head)
+        || (f & cosmetics::HIDE_WITH_ELYTRA != 0 && info.elytra)
+        || (f & cosmetics::HIDE_WITH_CHESTPLATE != 0 && info.chest && !info.elytra)
+        || (f & cosmetics::HIDE_WITH_CLOAK != 0 && cloak_drawn && !info.elytra)
+        || (f & cosmetics::HIDE_WITH_LEGGINGS != 0 && info.legs)
+        || (f & cosmetics::HIDE_WITH_BOOTS != 0 && info.feet)
+}
+
+impl EntityRenderLayer for CosmeticsLayer {
+    fn submit(
+        &self,
+        entity: &EntityRenderState,
+        model: Option<&dyn FrameModel>,
+        draw: &mut dyn BlockEntityDrawContext,
+        stock: &mut dyn StockLayerDraw,
+    ) -> Result<(), String> {
+        let plan = plan(entity.id);
+        let has_cloak = plan.as_ref().is_some_and(|p| p.cloak.is_some());
+        let has_elytra_tex = plan.as_ref().is_some_and(|p| p.elytra_tex.is_some() || p.cloak.is_some());
+
+        // We hid the stock cape/wings for every player: draw them back for the others.
+        if !has_cloak && !plan.as_ref().is_some_and(|p| p.cape_hidden_stock) {
+            let _ = stock.draw_stock_layer(StockLayer::Cape);
+        }
+        let elytra_worn = plan.as_ref().is_some_and(|p| p.info.elytra);
+        if !(has_elytra_tex && elytra_worn) {
+            let _ = stock.draw_stock_layer(StockLayer::Wings);
+        }
+        let Some(plan) = plan else { return Ok(()) };
+
+        let living = entity.living.as_ref();
+        let crouching = living.is_some_and(|l| l.pose == Pose::Crouching);
+        let gliding = living.is_some_and(|l| l.pose == Pose::FallFlying);
+
+        // Cape: hidden while gliding wings are worn, as vanilla's CapeLayer.
+        let cloak_drawn = has_cloak && !plan.info.elytra;
+        if cloak_drawn {
+            if let (Some(tex), Some(living)) = (plan.cloak, living) {
+                let pose = {
+                    let mut m = motions().lock().map_err(|e| e.to_string())?;
+                    let motion = m.entry(entity.id).or_default();
+                    motion.update(entity.position, entity.age);
+                    motion.pose_gliding(
+                        living.body_rot,
+                        living.walk_animation_pos,
+                        living.walk_animation_speed,
+                        if gliding { 1.0 } else { 0.0 },
+                        entity.partial,
+                    )
+                };
+                let quads = cape::cape_quads(&pose, crouching, plan.info.chest);
+                let tpf = plan.cosmetics.cloak.as_ref().map_or(1, |c| c.ticks_per_frame);
+                draw.push();
+                enter_model_root(draw);
+                draw_quads(draw, tex.rt_translucent, &quads, 1.0 / 16.0, frame_of(&tex, tpf, plan.tick), tex.frames, tex.v_scale, 0xFFFFFF);
+                draw.pop();
+            }
+        }
+
+        if plan.info.elytra {
+            let tex = plan.elytra_tex.or(plan.cloak);
+            let tpf = plan
+                .cosmetics
+                .elytra
+                .as_ref()
+                .or(plan.cosmetics.cloak.as_ref())
+                .map_or(1, |c| c.ticks_per_frame);
+            if let (Some(tex), Some(_)) = (tex, living) {
+                let quads = cape::elytra_quads(if gliding {
+                    cape::ElytraState::gliding(1.0)
+                } else if crouching {
+                    cape::ElytraState::crouching()
+                } else {
+                    cape::ElytraState::standing()
+                });
+                draw.push();
+                enter_model_root(draw);
+                draw_quads(draw, tex.rt_translucent, &quads, 1.0 / 16.0, frame_of(&tex, tpf, plan.tick), tex.frames, tex.v_scale, 0xFFFFFF);
+                draw.pop();
+            }
+        }
+
+        let Some(body) = model else { return Ok(()) };
+        for (a, baked, tex) in &plan.accessories {
+            if hidden_by_equipment(a, &plan.info, cloak_drawn) {
+                continue;
+            }
+            // Mirrored accessories swap sides (HumanoidAccessoriesLayer.java:94-141).
+            let att = if a.mirrored { mirror_side(a.attachment) } else { a.attachment };
+            let part_name = model::part_name(to_model_attachment(att));
+            draw.push();
+            enter_model_root(draw);
+            let visible = enter_part(draw, body, part_name);
+            if visible == Some(true) {
+                let m: Mat4 = model::accessory_matrix(to_model_attachment(a.attachment), a.offset, a.mirrored, plan.info.slim);
+                let quads = model::transform_quads(baked, &m);
+                draw_quads(draw, tex.rt_cutout, &quads, 1.0, frame_of(tex, a.ticks_per_frame, plan.tick), tex.frames, tex.v_scale, 0xFFFFFF);
+            }
+            draw.pop();
+        }
+        Ok(())
+    }
+}
+
+fn mirror_side(a: Attachment) -> Attachment {
+    match a {
+        Attachment::LeftArm => Attachment::RightArm,
+        Attachment::RightArm => Attachment::LeftArm,
+        Attachment::LeftLeg => Attachment::RightLeg,
+        Attachment::RightLeg => Attachment::LeftLeg,
+        other => other,
+    }
+}
+
+pub fn to_model_attachment(a: Attachment) -> model::Attachment {
+    match a {
+        Attachment::Head => model::Attachment::Head,
+        Attachment::Body => model::Attachment::Body,
+        Attachment::LeftArm => model::Attachment::LeftArm,
+        Attachment::RightArm => model::Attachment::RightArm,
+        Attachment::LeftLeg => model::Attachment::LeftLeg,
+        Attachment::RightLeg => model::Attachment::RightLeg,
+    }
+}
