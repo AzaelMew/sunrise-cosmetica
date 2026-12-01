@@ -5,6 +5,7 @@
 mod api;
 mod cape;
 mod cosmetics;
+pub mod equipment;
 mod image;
 mod model;
 mod nametag;
@@ -168,14 +169,17 @@ fn read_entities(host: &mut dyn ClientHost) {
     for (id, name, local) in &drawn {
         let Some(&uuid) = by_name.get(name) else { continue };
         let mut info = EntityInfo { uuid, name: name.clone(), local: *local, ..EntityInfo::default() };
-        // Equipment is only readable for this window's own player through the API; other players'
-        // come from `remote_equipment` when a reader fills it.
-        if let Some(eq) = store().remote_equipment.get(id).copied() {
+        // The mixin helpers publish every entity's slots (`equipment.rs`); the API below
+        // only knows this window's own player.
+        let reported = equipment::get(*id);
+        if let Some(eq) = reported {
             info.head = eq.head;
             info.chest = eq.chest;
             info.elytra = eq.elytra;
             info.legs = eq.legs;
             info.feet = eq.feet;
+            info.parrot_left = eq.parrot_left;
+            info.parrot_right = eq.parrot_right;
         }
         if let Some(e) = host.entity(*id).filter(|_| *local) {
             let living = LivingRef::new(e);
@@ -190,11 +194,11 @@ fn read_entities(host: &mut dyn ClientHost) {
             info.legs = slot(EquipmentSlot::Legs).is_some();
             info.feet = slot(EquipmentSlot::Feet).is_some();
         }
-        infos.push((*id, info));
+        infos.push((*id, info, reported));
     }
     let now = Instant::now();
     let mut st = store();
-    for (id, info) in infos {
+    for (id, info, reported) in infos {
         if let Some(p) = st.players.get_mut(&info.uuid) {
             p.last_drawn = now;
         }
@@ -202,12 +206,17 @@ fn read_entities(host: &mut dyn ClientHost) {
             st.local_uuid = Some(info.uuid);
         }
         st.entities.insert(id, info);
+        match reported {
+            Some(eq) => st.remote_equipment.insert(id, eq),
+            None => st.remote_equipment.remove(&id),
+        };
     }
     // Entities not drawn this tick keep their info for a while (they can pop back into view);
     // bound the map so a long session doesn't grow it.
     if st.entities.len() > 512 {
         let drawn_ids: std::collections::HashSet<u32> = drawn.iter().map(|d| d.0).collect();
         st.entities.retain(|id, _| drawn_ids.contains(id));
+        st.remote_equipment.retain(|id, _| drawn_ids.contains(id));
     }
     st.drawn.clear();
 }
@@ -318,6 +327,20 @@ impl Hooks for Mod {
         let mut st = store();
         st.entities.clear();
         st.drawn.clear();
+        st.remote_equipment.clear();
+        drop(st);
+        equipment::clear();
+        render::clear_motions();
+    }
+
+    fn client_level_unload(&self, _host: &mut dyn ClientHost, _event: &mut ClientLevelUnloadEvent<'_>) {
+        // The old level's entity ids mean nothing in the new one. (Per-entity removal
+        // also arrives as `remove_entities`, but a disconnect need not send it.)
+        equipment::clear();
+        let mut st = store();
+        st.entities.clear();
+        st.remote_equipment.clear();
+        drop(st);
         render::clear_motions();
     }
 

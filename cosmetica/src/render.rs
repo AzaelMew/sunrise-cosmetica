@@ -147,7 +147,12 @@ fn draw_quads(
     }
 }
 
-fn hidden_by_equipment(a: &AccessoryInstance, info: &EntityInfo, cloak_drawn: bool) -> bool {
+fn hidden_by_equipment(
+    a: &AccessoryInstance,
+    baked: &model::BakedModel,
+    info: &EntityInfo,
+    cloak_drawn: bool,
+) -> bool {
     let f = a.flags;
     (f & cosmetics::HIDE_WITH_HELMET != 0 && info.head)
         || (f & cosmetics::HIDE_WITH_ELYTRA != 0 && info.elytra)
@@ -155,6 +160,34 @@ fn hidden_by_equipment(a: &AccessoryInstance, info: &EntityInfo, cloak_drawn: bo
         || (f & cosmetics::HIDE_WITH_CLOAK != 0 && cloak_drawn && !info.elytra)
         || (f & cosmetics::HIDE_WITH_LEGGINGS != 0 && info.legs)
         || (f & cosmetics::HIDE_WITH_BOOTS != 0 && info.feet)
+        || (f & cosmetics::HIDE_WITH_PARROT != 0 && parrot_hides(a, baked, info))
+}
+
+/// The shoulder a `HIDE_WITH_PARROT` accessory belongs to
+/// (`HumanoidAccessoriesLayer.java:210-250`). `Some(true)` is the player's left,
+/// `Some(false)` the right, `None` when it is too centred to tell — then either
+/// shoulder's parrot hides it.
+fn parrot_side(a: &AccessoryInstance, baked: &model::BakedModel) -> Option<bool> {
+    match a.attachment {
+        Attachment::Head | Attachment::Body => {
+            // `horizontalPosition = bboxCentre.x - 8 + offset.x * 16`; our texel-space
+            // bounds and raw (16ths) offset are already in the Java expression's units,
+            // and head/body accessories take no dx shift (`Accessory.java:226-254`).
+            let centre = (baked.min[0] + baked.max[0]) / 2.0;
+            let horizontal = centre - 8.0 + a.offset[0];
+            (horizontal.abs() > 0.5).then(|| (horizontal < 8.0) != a.mirrored)
+        }
+        Attachment::LeftArm | Attachment::LeftLeg => Some(!a.mirrored),
+        Attachment::RightArm | Attachment::RightLeg => Some(a.mirrored),
+    }
+}
+
+fn parrot_hides(a: &AccessoryInstance, baked: &model::BakedModel, info: &EntityInfo) -> bool {
+    match parrot_side(a, baked) {
+        Some(true) => info.parrot_left,
+        Some(false) => info.parrot_right,
+        None => info.parrot_left || info.parrot_right,
+    }
 }
 
 impl EntityRenderLayer for CosmeticsLayer {
@@ -233,7 +266,7 @@ impl EntityRenderLayer for CosmeticsLayer {
 
         let Some(body) = model else { return Ok(()) };
         for (a, baked, tex) in &plan.accessories {
-            if hidden_by_equipment(a, &plan.info, cloak_drawn) {
+            if hidden_by_equipment(a, baked, &plan.info, cloak_drawn) {
                 continue;
             }
             // Mirrored accessories swap sides (HumanoidAccessoriesLayer.java:94-141).
@@ -271,5 +304,85 @@ pub fn to_model_attachment(a: Attachment) -> model::Attachment {
         Attachment::RightArm => model::Attachment::RightArm,
         Attachment::LeftLeg => model::Attachment::LeftLeg,
         Attachment::RightLeg => model::Attachment::RightLeg,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn accessory(attachment: Attachment, offset: [f32; 3], mirrored: bool, flags: u32) -> AccessoryInstance {
+        AccessoryInstance {
+            id: "test".into(),
+            name: "test".into(),
+            attachment,
+            model_url: String::new(),
+            texture_url: String::new(),
+            frames: 1,
+            ticks_per_frame: 1,
+            uses_uv_rotations: false,
+            offset,
+            mirrored,
+            flags,
+        }
+    }
+
+    /// A 16x16 cube: bbox centre x = 8, so the offset alone decides the side.
+    fn centred_model() -> model::BakedModel {
+        model::BakedModel { quads: Vec::new(), min: [0.0, 0.0, 0.0], max: [16.0, 16.0, 16.0] }
+    }
+
+    #[test]
+    fn a_centred_head_accessory_hides_with_either_shoulder() {
+        let a = accessory(Attachment::Head, [0.0, 4.0, 0.0], false, cosmetics::HIDE_WITH_PARROT);
+        let m = centred_model();
+        assert_eq!(parrot_side(&a, &m), None);
+        let left = EntityInfo { parrot_left: true, ..Default::default() };
+        let right = EntityInfo { parrot_right: true, ..Default::default() };
+        assert!(hidden_by_equipment(&a, &m, &left, false));
+        assert!(hidden_by_equipment(&a, &m, &right, false));
+        assert!(!hidden_by_equipment(&a, &m, &EntityInfo::default(), false));
+    }
+
+    #[test]
+    fn a_skewed_head_accessory_picks_its_shoulder() {
+        let m = centred_model();
+        // +x is the player's left in vanilla model space (`render.rs` frame note).
+        let a = accessory(Attachment::Head, [2.0, 4.0, 0.0], false, cosmetics::HIDE_WITH_PARROT);
+        assert_eq!(parrot_side(&a, &m), Some(true));
+        // ... and mirroring swaps it, as `Accessory.isMirrored` does in Java.
+        let mirrored = accessory(Attachment::Head, [2.0, 4.0, 0.0], true, cosmetics::HIDE_WITH_PARROT);
+        assert_eq!(parrot_side(&mirrored, &m), Some(false));
+        let left = EntityInfo { parrot_left: true, ..Default::default() };
+        let right = EntityInfo { parrot_right: true, ..Default::default() };
+        assert!(hidden_by_equipment(&a, &m, &left, false));
+        assert!(!hidden_by_equipment(&a, &m, &right, false));
+        assert!(hidden_by_equipment(&mirrored, &m, &right, false));
+        assert!(!hidden_by_equipment(&mirrored, &m, &left, false));
+    }
+
+    #[test]
+    fn arm_and_leg_accessories_use_the_attachment_side() {
+        let m = centred_model();
+        let left_arm = accessory(Attachment::LeftArm, [0.0, 0.0, 0.0], false, cosmetics::HIDE_WITH_PARROT);
+        let right_leg = accessory(Attachment::RightLeg, [0.0, 0.0, 0.0], false, cosmetics::HIDE_WITH_PARROT);
+        assert_eq!(parrot_side(&left_arm, &m), Some(true));
+        assert_eq!(parrot_side(&right_leg, &m), Some(false));
+        let mirrored_left = accessory(Attachment::LeftArm, [0.0, 0.0, 0.0], true, cosmetics::HIDE_WITH_PARROT);
+        assert_eq!(parrot_side(&mirrored_left, &m), Some(false));
+        let left = EntityInfo { parrot_left: true, ..Default::default() };
+        assert!(hidden_by_equipment(&left_arm, &m, &left, false));
+        assert!(!hidden_by_equipment(&right_leg, &m, &left, false));
+    }
+
+    #[test]
+    fn an_accessory_without_the_flag_ignores_parrots() {
+        let m = centred_model();
+        let a = accessory(Attachment::Head, [2.0, 4.0, 0.0], false, cosmetics::HIDE_WITH_HELMET);
+        let both = EntityInfo { parrot_left: true, parrot_right: true, ..Default::default() };
+        assert!(!hidden_by_equipment(&a, &m, &both, false));
+        // The helmet rule still applies on its own.
+        let helmet = EntityInfo { head: true, ..Default::default() };
+        assert!(hidden_by_equipment(&a, &m, &helmet, false));
     }
 }
