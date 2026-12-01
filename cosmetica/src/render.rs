@@ -40,9 +40,27 @@ struct Plan {
     tick: u64,
 }
 
-fn plan(entity_id: u32) -> Option<Plan> {
+fn plan(entity: &EntityRenderState) -> Option<Plan> {
     let st = store::try_store()?;
-    let mut info = st.entities.get(&entity_id)?.clone();
+    let mut info = match st.entities.get(&entity.id) {
+        Some(info) => info.clone(),
+        // A screen's copy of this window's player (the Cosmetica menus' preview, the inventory)
+        // has an id of its own but stands where the player does.
+        None => {
+            if let Some(path) = std::env::var_os("COSMETICA_DEBUG_POSE").filter(|v| !v.is_empty()) {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                    let _ = writeln!(f, "unknown entity {} at {:?}; local {:?} known {:?}", entity.id, entity.position, st.local_pos, st.entities.keys().collect::<Vec<_>>());
+                }
+            }
+            let here = st.local_pos?;
+            let d2: f64 = (0..3).map(|i| (entity.position[i] - here[i]).powi(2)).sum();
+            if d2 > 4.0 {
+                return None;
+            }
+            st.local_info.clone()?
+        }
+    };
     if info.local && !st.settings.show_own {
         return None;
     }
@@ -228,7 +246,7 @@ impl EntityRenderLayer for CosmeticsLayer {
         draw: &mut dyn BlockEntityDrawContext,
         stock: &mut dyn StockLayerDraw,
     ) -> Result<(), String> {
-        let plan = plan(entity.id);
+        let plan = plan(entity);
         let has_cloak = plan.as_ref().is_some_and(|p| p.cloak.is_some());
         let has_elytra_tex = plan.as_ref().is_some_and(|p| p.elytra_tex.is_some() || p.cloak.is_some());
 
@@ -295,14 +313,21 @@ impl EntityRenderLayer for CosmeticsLayer {
         }
 
         let Some(body) = model else { return Ok(()) };
-        if std::env::var_os("COSMETICA_DEBUG_POSE").is_some() && plan.tick % 20 == 0 {
+        if std::env::var_os("COSMETICA_DEBUG_POSE").is_some_and(|v| !v.is_empty()) && plan.tick % 20 == 0 {
             let mut chain = Vec::new();
             let mut cur = body.part("head");
             while let Some(p) = cur {
                 chain.push(format!("{}={:?}", p.name, p.local_pose));
                 cur = p.parent.and_then(|i| body.part_at(i));
             }
-            eprintln!("cosmetica pose {:?}: {} info={:?} cloak={} elytra_tex={}", living.map(|l| l.pose), chain.join(" <- "), plan.info, plan.cloak.is_some(), plan.elytra_tex.is_some());
+            // COSMETICA_DEBUG_POSE=<file>: append the line there (the launcher swallows stderr).
+            let line = format!("cosmetica pose {:?}: {} info={:?} cloak={} elytra_tex={} cloak_url={:?}", living.map(|l| l.pose), chain.join(" <- "), plan.info, plan.cloak.is_some(), plan.elytra_tex.is_some(), plan.cosmetics.cloak.as_ref().map(|c| c.texture_url.clone()));
+            if let Some(path) = std::env::var_os("COSMETICA_DEBUG_POSE") {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                    let _ = writeln!(f, "{line}");
+                }
+            }
         }
         for (a, baked, tex) in &plan.accessories {
             if hidden_by_equipment(a, baked, &plan.info, cloak_drawn) {

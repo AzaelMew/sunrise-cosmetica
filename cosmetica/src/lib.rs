@@ -222,6 +222,7 @@ fn read_entities(host: &mut dyn ClientHost) {
         }
         if info.local {
             st.local_uuid = Some(info.uuid);
+            st.local_info = Some(info.clone());
         }
         st.entities.insert(id, info);
         match reported {
@@ -342,6 +343,17 @@ impl Hooks for Mod {
             }
         }
         ensure_background(host);
+        let local = host.local_player();
+        let local_pos = local.and_then(|p| p.entity().position(&*host));
+        {
+            let mut st = store();
+            st.local_pos = local_pos;
+            // In first person the world never draws this window's player, but the menus' preview
+            // and the inventory do: keep its info current as if it had been drawn.
+            if let (Some(p), Some((_, name))) = (local, session::local_identity()) {
+                st.drawn.entry(p.entity().id()).or_insert((name, true));
+            }
+        }
         read_entities(host);
         session::restore(host);
         session::pump(host);

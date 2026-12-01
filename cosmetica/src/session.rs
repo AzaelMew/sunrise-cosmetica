@@ -93,6 +93,15 @@ fn game_session() -> Option<(u128, String, String)> {
     game.as_ref().map(|g| (g.uuid, g.name.clone(), g.token.clone()))
 }
 
+/// This window's Minecraft name and uuid (never the token).
+pub fn local_identity() -> Option<(u128, String)> {
+    let game = match GAME.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    game.as_ref().map(|g| (g.uuid, g.name.clone()))
+}
+
 fn game_uuid() -> Option<u128> {
     let game = match GAME.lock() {
         Ok(g) => g,

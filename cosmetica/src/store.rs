@@ -149,6 +149,11 @@ pub struct Store {
     pub results: Vec<JobResult>,
     pub tick: u64,
     pub local_uuid: Option<u128>,
+    /// This window's player's position, read each tick: a screen's copy of the player (the menus'
+    /// preview, the inventory) is drawn under an id of its own, so it is recognised by place.
+    pub local_pos: Option<[f64; 3]>,
+    /// The local player's info, kept for those screen copies.
+    pub local_info: Option<EntityInfo>,
     pub cache_dir: Option<PathBuf>,
     jobs: Option<Sender<Job>>,
     /// Bumped on every resource reload: render types made before it are stale.
@@ -196,6 +201,8 @@ impl Store {
             results: Vec::new(),
             tick: 0,
             local_uuid: None,
+            local_pos: None,
+            local_info: None,
             cache_dir: None,
             jobs: None,
             reload_generation: 0,
