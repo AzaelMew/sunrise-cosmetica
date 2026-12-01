@@ -86,8 +86,13 @@ fn accessory_kind_enabled(s: &store::Settings, a: &AccessoryInstance) -> bool {
 }
 
 /// Model-root frame: vanilla model space (y down, texels/16 = blocks).
+/// The player renderer scales the whole model by 0.9375 (`AvatarRenderer.scale`, Sunrise
+/// `mobs/render.rs` `species_scale`) after the flip and before the -1.501 lift; the layer frame
+/// starts before it, so capes, elytras and accessories must apply it themselves.
+const AVATAR_SCALE: f32 = 0.9375;
+
 fn enter_model_root(draw: &mut dyn BlockEntityDrawContext) {
-    draw.scale([1.0, -1.0, -1.0]);
+    draw.scale([AVATAR_SCALE, -AVATAR_SCALE, -AVATAR_SCALE]);
     draw.translate([0.0, -1.501, 0.0]);
 }
 
