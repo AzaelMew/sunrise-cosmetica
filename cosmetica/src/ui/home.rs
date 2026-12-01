@@ -1,5 +1,6 @@
-//! Cosmetica's main screen (Java `HomeScreen`): player preview, current outfit, equipped accessories
-//! with remove buttons, cloak/elytra slots, Change Outfit, Appearance (browse), top icon bar.
+//! Cosmetica's main screen (Java `HomeScreen`): player preview, current outfit, the Cloak/Elytra
+//! switch, the outfit's cape/accessory rows with remove buttons, Change Outfit, Skin Customization,
+//! the browse ("+") button and the top icon bar.
 //!
 //! View contract (called from `ui/hooks.rs`; keep these signatures):
 //! - `on_open(host)` once when the view opens (start fetches here, never block);
@@ -11,9 +12,10 @@
 //!
 //! Java sources: `gui/AbstractHomeScreen.java:70-231` (two 50 % halves, top icon bar, MenuEndSelection
 //! footer), `gui/HomeScreen.java:80-130` (right menu: the account's cosmetics, or the offline block),
-//! `gui/widget/OutfitPlayer.java:78-137` (3D self, outfit name, Change Outfit, second button),
-//! `gui/widget/CosmeticsList.java:49-79` and `gui/widget/CosmeticEntry.java:96-226` (list rows and the
-//! "+" button), `gui/ConfirmRemoveCosmeticScreen.java:71-129` (the removal PATCH body).
+//! `gui/widget/OutfitPlayer.java:78-137` (3D self, outfit name, Cloak/Elytra SlideToggle, Change
+//! Outfit, Skin Customization), `gui/widget/CosmeticsList.java:49-79` and
+//! `gui/widget/CosmeticEntry.java:96-226` (list rows and the "+" button),
+//! `gui/ConfirmRemoveCosmeticScreen.java:71-129` (the removal PATCH body).
 //!
 //! Deliberate differences, all caused by the host API:
 //! * The preview turns to follow the cursor (`GuiEntityLook::At`), the wheel's own fallback: the mod
@@ -21,19 +23,18 @@
 //!   (`RotatableGUIPlayer`) has no entry point here.
 //! * Java puts the web panel button next to Done; the task puts it in the top-right bar, and the host
 //!   exposes no "open URL", so it copies the signed-in URL to the clipboard and posts it in chat.
-//! * Only accessories get rows: clearing a cloak or elytra needs `"cloak": null` in the PATCH body,
-//!   which `api::CreateOutfitDto` cannot express (its `None` is skipped, not serialised as null),
-//!   so the cloak/elytra live in their own slot boxes instead of removable list rows.
 //! * Java's per-accessory options editor (offset, mirrored, hide flags) is not ported yet; a row's
 //!   body press does nothing.
 
 use super::{Screen, account, describe_error, open, run_job, tex, ui};
 use crate::api::{
-    CosmeticaUser, CreateOutfitAccessoryDto, CreateOutfitDto, Outfit, OutfitAccessory,
+    AnimatedTextureCosmetic, CosmeticaUser, CreateOutfitAccessoryDto, CreateOutfitDto, Outfit,
+    OutfitAccessory,
 };
 use crate::store::store;
 use mod_api::client::widgets::{Button, ScreenWidgets};
 use mod_api::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 // Colours from `gui/GuiUtils.java:41-53`.
@@ -64,6 +65,11 @@ enum Attach {
     RightArm,
     LeftLeg,
     RightLeg,
+    /// A cape/elytra row (`Attachment.CLOAK`, `ELYTRA`, `CLOAK_ELYTRA`).
+    Cloak,
+    Elytra,
+    /// One row for a cosmetic that is the outfit's cloak and its elytra (`Attachment.CLOAK_ELYTRA`).
+    CloakElytra,
     Unknown,
 }
 
@@ -86,6 +92,11 @@ impl Attach {
         }
     }
 
+    /// Whether this row is a cape/elytra, not an accessory (`Attachment.Category.CAPE`).
+    fn is_cape(self) -> bool {
+        matches!(self, Attach::Cloak | Attach::Elytra | Attach::CloakElytra)
+    }
+
     /// The copied Java icon (14x14 in a row, `CosmeticEntry.java:216-218`) and its pixel size.
     fn icon(self) -> Option<(&'static str, [i32; 2])> {
         Some(match self {
@@ -95,12 +106,15 @@ impl Attach {
             Attach::RightArm => ("cosmetica:textures/gui/home_attach_right_arm.png", [72, 72]),
             Attach::LeftLeg => ("cosmetica:textures/gui/home_attach_left_leg.png", [72, 72]),
             Attach::RightLeg => ("cosmetica:textures/gui/home_attach_right_leg.png", [72, 72]),
+            Attach::Cloak => ("cosmetica:textures/gui/home_cape_cloak.png", [42, 42]),
+            Attach::Elytra => ("cosmetica:textures/gui/home_cape_elytra.png", [42, 42]),
+            Attach::CloakElytra => ("cosmetica:textures/gui/home_cape_cape.png", [42, 42]),
             Attach::Unknown => return None,
         })
     }
 }
 
-/// One removable accessory row.
+/// One removable cape or accessory row (`CosmeticEntry`).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Row {
     name: String,
@@ -122,13 +136,6 @@ impl Default for Attach {
     }
 }
 
-/// The cape or elytra worn in an outfit.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Slot {
-    name: String,
-    thumb: String,
-}
-
 /// Everything the view paints, rebuilt when the account changes.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Snapshot {
@@ -138,8 +145,9 @@ struct Snapshot {
     icon: String,
     outfit_id: Option<String>,
     outfit_name: Option<String>,
-    cloak: Option<Slot>,
-    elytra: Option<Slot>,
+    /// The outfit's cloak/elytra ids, which a row removal matches.
+    cloak_id: Option<String>,
+    elytra_id: Option<String>,
     rows: Vec<Row>,
 }
 
@@ -155,9 +163,11 @@ enum Action {
     Settings,
     Wardrobe,
     StyleNametag,
-    BrowseCloak,
-    BrowseElytra,
-    BrowseAdd,
+    /// The Cloak/Elytra SlideToggle.
+    ToggleElytra,
+    /// Close this screen, then open vanilla's Skin Customization page (`OutfitPlayer.build`).
+    SkinCustomization,
+    Browse,
     Discord,
     WebPanel,
     SignIn,
@@ -198,6 +208,10 @@ fn cell() -> &'static Mutex<Home> {
     static H: OnceLock<Mutex<Home>> = OnceLock::new();
     H.get_or_init(|| Mutex::new(Home::default()))
 }
+
+/// `OutfitPlayer.showingElytra`: the Cloak/Elytra switch survives screen closes, and `on_open`
+/// applies it to `store().preview_show_elytra` again (the hooks clear the store on close).
+static SHOWING_ELYTRA: AtomicBool = AtomicBool::new(false);
 
 fn state() -> MutexGuard<'static, Home> {
     match cell().lock() {
@@ -251,15 +265,49 @@ fn wire_offset(offset: &[f64]) -> [f64; 3] {
     ]
 }
 
-fn slot_of(cosmetic: Option<&crate::api::AnimatedTextureCosmetic>) -> Option<Slot> {
-    let cosmetic = cosmetic?;
-    Some(Slot {
+fn cape_row(cosmetic: &AnimatedTextureCosmetic, attach: Attach) -> Option<Row> {
+    let id = cosmetic.id.clone().unwrap_or_default();
+    if id.is_empty() {
+        return None;
+    }
+    Some(Row {
         name: cosmetic
             .name
             .clone()
             .unwrap_or_else(|| "Cosmetic".to_owned()),
         thumb: cosmetic.thumbnail.clone().unwrap_or_default(),
+        attach,
+        mirrored: false,
+        id,
+        offset: [0.0; 3],
+        flags: -1,
     })
+}
+
+/// The cape/elytra rows Java builds first (`CosmeticEntry.populateEntryList`,
+/// `CosmeticEntry.java:320-358`): one `CLOAK_ELYTRA` row when the same cosmetic fills both slots,
+/// otherwise a cloak row and an elytra row.
+fn cape_rows(
+    cloak: Option<&AnimatedTextureCosmetic>,
+    elytra: Option<&AnimatedTextureCosmetic>,
+) -> Vec<Row> {
+    let shared = matches!(
+        (cloak.and_then(|c| c.id.as_ref()), elytra.and_then(|e| e.id.as_ref())),
+        (Some(a), Some(b)) if a == b
+    );
+    let mut rows = Vec::new();
+    if let Some(cloak) = cloak {
+        let attach = if shared {
+            Attach::CloakElytra
+        } else {
+            Attach::Cloak
+        };
+        rows.extend(cape_row(cloak, attach));
+    }
+    if !shared {
+        rows.extend(elytra.and_then(|elytra| cape_row(elytra, Attach::Elytra)));
+    }
+    rows
 }
 
 /// Build the view's data from the signed-in user (or the local player while signed out).
@@ -271,6 +319,12 @@ fn snapshot_of(user: Option<&CosmeticaUser>, local_name: &str) -> Snapshot {
         };
     };
     let outfit: Option<&Outfit> = user.outfit.as_deref();
+    let cloak = outfit.and_then(|o| o.cloak.as_ref());
+    let elytra = outfit.and_then(|o| o.elytra.as_ref());
+    let mut rows = cape_rows(cloak, elytra);
+    if let Some(outfit) = outfit {
+        rows.extend(accessory_rows(&outfit.accessories));
+    }
     Snapshot {
         name: user
             .username
@@ -284,32 +338,46 @@ fn snapshot_of(user: Option<&CosmeticaUser>, local_name: &str) -> Snapshot {
             .unwrap_or_default(),
         outfit_id: outfit.and_then(|o| o.id.clone()),
         outfit_name: outfit.and_then(|o| o.name.clone()),
-        cloak: slot_of(outfit.and_then(|o| o.cloak.as_ref())),
-        elytra: slot_of(outfit.and_then(|o| o.elytra.as_ref())),
-        rows: outfit
-            .map(|o| accessory_rows(&o.accessories))
-            .unwrap_or_default(),
+        cloak_id: cloak.and_then(|c| c.id.clone()),
+        elytra_id: elytra.and_then(|e| e.id.clone()),
+        rows,
     }
 }
 
-/// The PATCH body that removes `target` from the outfit: every other accessory, unchanged
-/// (`ConfirmRemoveCosmeticScreen.onConfirm`, `ConfirmRemoveCosmeticScreen.java:71-101`).
-fn dto_without(rows: &[Row], target: usize) -> CreateOutfitDto {
-    let accessories = rows
-        .iter()
-        .enumerate()
-        .filter(|(index, row)| *index != target && !row.id.is_empty())
-        .map(|(_, row)| CreateOutfitAccessoryDto {
-            id: row.id.clone(),
-            offset: row.offset,
-            mirrored: row.mirrored,
-            flags: row.flags,
-        })
-        .collect();
-    CreateOutfitDto {
-        accessories: Some(accessories),
-        ..CreateOutfitDto::default()
+/// The PATCH body that removes `target` from the outfit (`ConfirmRemoveCosmeticScreen.onConfirm`,
+/// `ConfirmRemoveCosmeticScreen.java:71-101`): the cloak/elytra slots holding that id are nulled and
+/// no accessories are sent, otherwise every accessory but the target (id and mirror both) is sent.
+fn dto_without(
+    rows: &[Row],
+    cloak: Option<&str>,
+    elytra: Option<&str>,
+    target: usize,
+) -> CreateOutfitDto {
+    let Some(target) = rows.get(target) else {
+        return CreateOutfitDto::default();
+    };
+    let mut dto = CreateOutfitDto::default();
+    if cloak == Some(target.id.as_str()) {
+        dto.cloak = Some(None);
     }
+    if elytra == Some(target.id.as_str()) {
+        dto.elytra = Some(None);
+    }
+    if dto.cloak.is_none() && dto.elytra.is_none() {
+        let accessories = rows
+            .iter()
+            .filter(|row| !row.attach.is_cape() && !row.id.is_empty())
+            .filter(|row| !(row.id == target.id && row.mirrored == target.mirrored))
+            .map(|row| CreateOutfitAccessoryDto {
+                id: row.id.clone(),
+                offset: row.offset,
+                mirrored: row.mirrored,
+                flags: row.flags,
+            })
+            .collect();
+        dto.accessories = Some(accessories);
+    }
+    dto
 }
 
 // --------------------------------------------------------------------------- layout
@@ -326,9 +394,8 @@ struct Layout {
     name_y: f32,
     preview: [f32; 4],
     outfit_y: f32,
-    cloak: [f32; 4],
-    elytra: [f32; 4],
-    slot_label_y: f32,
+    /// The Cloak/Elytra SlideToggle, labels included (`SlideToggle.BUTTON_WIDTH` plus labels).
+    toggle: [f32; 4],
     change: [f32; 4],
     appearance: [f32; 4],
     panel: [f32; 4],
@@ -363,9 +430,8 @@ fn layout(rect: [f32; 4]) -> Layout {
     let preview_w = (preview_h * 0.55).min(w * 0.32).max(40.0);
     let preview = [left_cx - preview_w / 2.0, preview_top, preview_w, preview_h];
     let outfit_y = preview_bottom + 4.0;
-    let slots_y = outfit_y + 14.0;
-    let slot_label_y = slots_y + 34.0;
-    let change = [left_cx - 75.0, slot_label_y + 12.0, 150.0, 20.0];
+    let toggle = [left_cx - 75.0, outfit_y + 14.0, 150.0, 20.0];
+    let change = [left_cx - 75.0, toggle[1] + 24.0, 150.0, 20.0];
     let appearance = [left_cx - 75.0, change[1] + 24.0, 150.0, 20.0];
 
     let panel = [
@@ -411,9 +477,7 @@ fn layout(rect: [f32; 4]) -> Layout {
         name_y,
         preview,
         outfit_y,
-        cloak: [left_cx - 38.0, slots_y, 32.0, 32.0],
-        elytra: [left_cx + 6.0, slots_y, 32.0, 32.0],
-        slot_label_y,
+        toggle,
         change,
         appearance,
         panel,
@@ -481,6 +545,9 @@ pub fn on_open(_host: &mut dyn ClientHost) {
         // Rebuild the snapshot on the next tick, even if the account has not changed.
         st.generation = u64::MAX;
     }
+    // `OutfitPlayer.showingElytra` is static: put the remembered Cloak/Elytra side back on the
+    // preview (`hooks::screen_closing` clears the store when the screen goes away).
+    store().preview_show_elytra = SHOWING_ELYTRA.load(Ordering::Relaxed);
     // Java refreshes the own user when a home-like screen opens (`AbstractHomeScreen.buildScreen`).
     account::refresh(false);
 }
@@ -513,10 +580,14 @@ pub fn tick(host: &mut dyn ClientHost) {
             Action::Settings => open(host, Screen::Settings),
             Action::Wardrobe => open(host, Screen::Wardrobe),
             Action::StyleNametag => open(host, Screen::StyleNametag),
-            // INTEGRATE: browse::open_for(host, "cloak") / "elytra" / "" (the integrator adds it).
-            Action::BrowseCloak | Action::BrowseElytra | Action::BrowseAdd => {
-                open(host, Screen::Browse)
+            Action::ToggleElytra => toggle_elytra(),
+            Action::SkinCustomization => {
+                // Java swaps the screen for vanilla's page (`OutfitPlayer.build`); the one-shot
+                // request is applied on the next frame, after this screen is gone.
+                super::close(host);
+                crate::requests::open_skin_customization();
             }
+            Action::Browse => super::browse::open_for(host, ""),
             Action::Discord => copy_and_say(host, DISCORD, "Join our Discord!"),
             Action::WebPanel => request_web_panel(),
             Action::SignIn => {
@@ -526,6 +597,13 @@ pub fn tick(host: &mut dyn ClientHost) {
             Action::Remove(index) => request_remove(index),
         }
     }
+}
+
+/// Flip the static switch and show the outfit's elytra instead of its cloak in the preview.
+fn toggle_elytra() {
+    let show = !SHOWING_ELYTRA.load(Ordering::Relaxed);
+    SHOWING_ELYTRA.store(show, Ordering::Relaxed);
+    store().preview_show_elytra = show;
 }
 
 /// Rebuild the snapshot when the account changed, without holding our lock across other locks.
@@ -594,14 +672,20 @@ fn request_web_panel() {
     );
 }
 
-/// One `PATCH /outfits/{id}` with the accessory removed (`ConfirmRemoveCosmeticScreen.onConfirm`).
+/// One `PATCH /outfits/{id}` with the row's cosmetic removed (`ConfirmRemoveCosmeticScreen.onConfirm`).
 fn request_remove(index: usize) {
     let (outfit_id, dto, name) = {
         let st = state();
+        let snapshot = &st.snapshot;
         (
-            st.snapshot.outfit_id.clone(),
-            dto_without(&st.snapshot.rows, index),
-            st.snapshot
+            snapshot.outfit_id.clone(),
+            dto_without(
+                &snapshot.rows,
+                snapshot.cloak_id.as_deref(),
+                snapshot.elytra_id.as_deref(),
+                index,
+            ),
+            snapshot
                 .rows
                 .get(index)
                 .map(|r| r.name.clone())
@@ -671,6 +755,16 @@ pub fn click(_host: &dyn ClientHost, screen: &ScreenView<'_>, button: i32) -> bo
         state().pending.push(Action::StyleNametag);
         return true;
     }
+    // Change Outfit / Equip Outfit (`OutfitPlayer.build`: `Screens.setScreen(WardrobeScreen.ID)`).
+    if contains(l.change, m) && signed_in {
+        state().pending.push(Action::Wardrobe);
+        return true;
+    }
+    // `OutfitPlayer.build`'s second button: vanilla's Skin Customization page (never disabled).
+    if contains(l.appearance, m) {
+        state().pending.push(Action::SkinCustomization);
+        return true;
+    }
     if contains(l.discord, m) {
         state().pending.push(Action::Discord);
         return true;
@@ -679,19 +773,14 @@ pub fn click(_host: &dyn ClientHost, screen: &ScreenView<'_>, button: i32) -> bo
         state().pending.push(Action::WebPanel);
         return true;
     }
-    if signed_in && has_outfit {
-        if contains(l.cloak, m) {
-            state().pending.push(Action::BrowseCloak);
-            return true;
-        }
-        if contains(l.elytra, m) {
-            state().pending.push(Action::BrowseElytra);
-            return true;
-        }
-        if contains(l.plus, m) {
-            state().pending.push(Action::BrowseAdd);
-            return true;
-        }
+    // Java's SlideToggle is never disabled, outfit or not (`OutfitPlayer.build`).
+    if contains(l.toggle, m) {
+        state().pending.push(Action::ToggleElytra);
+        return true;
+    }
+    if signed_in && has_outfit && contains(l.plus, m) {
+        state().pending.push(Action::Browse);
+        return true;
     }
     if !signed_in && contains(l.sign_in, m) {
         state().pending.push(Action::SignIn);
@@ -787,6 +876,43 @@ fn bevel(draw: &mut dyn DrawContext, rect: [f32; 4], background: u32) {
     draw.fill([rect[0], rect[1], 1.0, rect[3]], HIGHLIGHT);
     draw.fill([rect[0], rect[1] + rect[3] - 1.0, rect[2], 1.0], SHADE);
     draw.fill([rect[0] + rect[2] - 1.0, rect[1], 1.0, rect[3]], SHADE);
+}
+
+/// `SlideToggle.paint` (`widget/SlideToggle.java:75-115`): "Cloak" on the left, "Elytra" on the
+/// right, and a dark 38x20 track whose 18-px knob sits left for the cloak, right for the elytra.
+fn draw_toggle(draw: &mut dyn DrawContext, rect: [f32; 4], on: bool) {
+    const TRACK_W: f32 = 38.0;
+    const KNOB_W: f32 = 18.0;
+    const KNOB: u32 = 0xFF_70_70_70;
+    const EDGE_LIGHT: u32 = 0xFF_A6_A6_A6;
+    const EDGE_DARK: u32 = 0xFF_57_57_57;
+
+    let x0 = rect[0] + rect[2] / 2.0 - TRACK_W / 2.0;
+    let y = rect[1];
+    let h = rect[3];
+    let text_y = y + (h - 8.0) / 2.0;
+    let left_w = draw.text_width("Cloak");
+    draw.text("Cloak", [x0 - left_w - 1.0, text_y], TEXT, false);
+    draw.text("Elytra", [x0 + TRACK_W + 2.0, text_y], TEXT, false);
+
+    draw.fill([x0, y, TRACK_W, h], 0xFF_00_00_00);
+    let knob_x = if on { x0 + 1.0 + KNOB_W } else { x0 + 1.0 };
+    draw.fill([knob_x, y + 1.0, KNOB_W, h - 2.0], KNOB);
+    draw.fill([knob_x, y + 1.0, KNOB_W - 1.0, 1.0], EDGE_LIGHT);
+    draw.fill([knob_x, y + 1.0, 1.0, h - 3.0], EDGE_LIGHT);
+    draw.fill([knob_x + 1.0, y + h - 1.0, KNOB_W - 1.0, 1.0], EDGE_DARK);
+    draw.fill([knob_x + KNOB_W - 1.0, y + 2.0, 1.0, h - 3.0], EDGE_DARK);
+}
+
+/// The selected language's text for `key`, with Java's trailing "..." stripped
+/// (`OutfitPlayer.build` does the same for `options.skinCustomisation`). The fallback keeps the
+/// Java `en_us.json` wording while this mod ships no language files.
+fn translated(host: &dyn ClientHost, key: &str, fallback: &str) -> String {
+    let text = host.translate(key).unwrap_or_else(|| fallback.to_owned());
+    match text.strip_suffix("...") {
+        Some(stripped) => stripped.to_owned(),
+        None => text,
+    }
 }
 
 fn centre_text(draw: &mut dyn DrawContext, text: &str, cx: f32, y: f32, colour: u32, shadow: bool) {
@@ -917,75 +1043,34 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
         true,
     );
 
-    // Cloak and elytra slots, each opening the browse screen for its type.
-    let cloak_tint = if signed_in { TEXT } else { 0x80_FF_FF_FF };
-    for (rect, slot, icon, icon_size, label) in [
-        (
-            l.cloak,
-            &snapshot.cloak,
-            "cosmetica:textures/gui/home_slot_cloak.png",
-            [42, 42],
-            "Cloak",
-        ),
-        (
-            l.elytra,
-            &snapshot.elytra,
-            "cosmetica:textures/gui/home_slot_elytra.png",
-            [42, 42],
-            "Elytra",
-        ),
-    ] {
-        bevel(draw, rect, 0x80_30_30_30);
-        match slot {
-            Some(slot) if !slot.thumb.is_empty() => {
-                let url = format!("{}?width=136", slot.thumb);
-                blit_thumb(
-                    draw,
-                    &url,
-                    [rect[0] + 2.0, rect[1] + 2.0, rect[2] - 4.0, rect[3] - 4.0],
-                    cloak_tint,
-                );
-            }
-            _ => blit_png(
-                draw,
-                icon,
-                [rect[0] + 6.0, rect[1] + 6.0, rect[2] - 12.0, rect[3] - 12.0],
-                icon_size,
-                0x60_FF_FF_FF,
-            ),
-        }
-        // The type label, replaced by the cosmetic's name on hover.
-        let caption = match slot {
-            Some(slot) if contains(rect, m) => elide(&*draw, &slot.name, l.panel[2] - 24.0),
-            _ => label.to_owned(),
-        };
-        centre_text(
-            draw,
-            &caption,
-            rect[0] + rect[2] / 2.0,
-            l.slot_label_y,
-            TEXT_DIM,
-            false,
-        );
-    }
+    // The Cloak/Elytra switch (`OutfitPlayer.build`'s SlideToggle): the static side survives closes,
+    // and the preview shows the outfit's elytra instead of its cloak while it is on.
+    draw_toggle(draw, l.toggle, SHOWING_ELYTRA.load(Ordering::Relaxed));
 
-    // Change Outfit and Appearance (`OutfitPlayer.build`'s two buttons).
+    // Change Outfit / Equip Outfit (Java: `Screens.setScreen(WardrobeScreen.ID)`) and vanilla's
+    // Skin Customization button.
+    let change_label = if snapshot.has_outfit() {
+        translated(host, "button.cosmetica.changeOutfit", "Change Outfit")
+    } else {
+        translated(host, "button.cosmetica.equipOutfit", "Equip Outfit")
+    };
     draw_button(
         draw,
         l.change,
-        "Change Outfit",
+        &change_label,
         signed_in,
         signed_in && contains(l.change, m),
     );
+    let skin_label = translated(host, "options.skinCustomization", "Skin Customization");
     draw_button(
         draw,
         l.appearance,
-        "Appearance",
-        signed_in,
-        signed_in && contains(l.appearance, m),
+        &skin_label,
+        true,
+        contains(l.appearance, m),
     );
 
-    // The right menu: the current outfit's accessories, or why they are missing.
+    // The right menu: the current outfit's cape/accessory rows, or why they are missing.
     bevel(draw, l.panel, NORMAL);
     if !signed_in {
         centre_text(
@@ -1049,7 +1134,7 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
     } else if snapshot.rows.is_empty() {
         centre_text(
             draw,
-            "No accessories in this outfit.",
+            "No cosmetics in this outfit.",
             l.panel[0] + l.panel[2] / 2.0,
             l.panel[1] + 18.0,
             TEXT_DIM,
@@ -1223,6 +1308,13 @@ mod tests {
         }
     }
 
+    fn cape(id: &str) -> AnimatedTextureCosmetic {
+        serde_json::from_str(&format!(
+            r#"{{"id":"{id}","name":"{id}","thumbnail":"https://cdn.example/{id}.png"}}"#
+        ))
+        .expect("cape payload")
+    }
+
     #[test]
     fn the_two_halves_do_not_overlap_and_fit_the_screen() {
         for rect in [
@@ -1242,8 +1334,7 @@ mod tests {
                 l.discord,
                 l.internet,
                 l.preview,
-                l.cloak,
-                l.elytra,
+                l.toggle,
                 l.change,
                 l.appearance,
                 l.panel,
@@ -1256,7 +1347,10 @@ mod tests {
             // The left column ends before the right panel starts.
             assert!(l.change[0] + l.change[2] <= l.panel[0]);
             assert!(l.preview[0] + l.preview[2] <= l.panel[0]);
-            // The two left-column buttons do not overlap.
+            // The toggle sits between the outfit name and Change Outfit, and the two left-column
+            // buttons do not overlap.
+            assert!(l.outfit_y + 12.0 <= l.toggle[1]);
+            assert!(l.toggle[1] + l.toggle[3] <= l.change[1]);
             assert!(l.change[1] + l.change[3] <= l.appearance[1]);
             assert!(l.appearance[1] + l.appearance[3] <= l.done[1]);
             // The + stays above the panel's bottom edge.
@@ -1289,17 +1383,73 @@ mod tests {
     #[test]
     fn a_removal_keeps_every_other_slot_in_order() {
         let rows = [row("a", false), row("b", true), row("c", false)];
-        let dto = dto_without(&rows, 1);
+        let dto = dto_without(&rows, None, None, 1);
         let accessories = dto.accessories.expect("accessories are sent");
         assert_eq!(accessories.len(), 2);
         assert_eq!(accessories[0].id, "a");
         assert_eq!(accessories[1].id, "c");
         assert_eq!(accessories[0].offset, [1.0, 2.0, 3.0]);
         assert_eq!(accessories[0].flags, -1);
+        assert!(dto.cloak.is_none() && dto.elytra.is_none() && dto.name.is_none());
         // The last accessory's removal still sends an explicit empty list.
-        let dto = dto_without(&rows[..1], 0);
+        let dto = dto_without(&rows[..1], None, None, 0);
         assert_eq!(dto.accessories.expect("accessories are sent").len(), 0);
         assert!(dto.cloak.is_none() && dto.elytra.is_none() && dto.name.is_none());
+    }
+
+    #[test]
+    fn a_shared_cloak_and_elytra_make_one_cape_row() {
+        // Java `populateEntryList`: `showSeparateElytra = false` when both ids match.
+        let rows = cape_rows(Some(&cape("shoji")), Some(&cape("shoji")));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "shoji");
+        assert_eq!(rows[0].attach, Attach::CloakElytra);
+        assert!(rows[0].attach.is_cape());
+    }
+
+    #[test]
+    fn different_cloak_and_elytra_make_two_cape_rows() {
+        let rows = cape_rows(Some(&cape("cloak-1")), Some(&cape("elytra-1")));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "cloak-1");
+        assert_eq!(rows[0].attach, Attach::Cloak);
+        assert_eq!(rows[1].id, "elytra-1");
+        assert_eq!(rows[1].attach, Attach::Elytra);
+        // Only an elytra is still its own row.
+        let rows = cape_rows(None, Some(&cape("elytra-1")));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].attach, Attach::Elytra);
+    }
+
+    #[test]
+    fn removing_a_shared_cape_row_nulls_both_slots() {
+        // `ConfirmRemoveCosmeticScreen.onConfirm`: cloak and elytra are checked independently, and
+        // when either matches no accessories are sent.
+        let rows = cape_rows(Some(&cape("shoji")), Some(&cape("shoji")));
+        let dto = dto_without(&rows, Some("shoji"), Some("shoji"), 0);
+        assert_eq!(dto.cloak, Some(None));
+        assert_eq!(dto.elytra, Some(None));
+        assert!(dto.accessories.is_none());
+
+        // A cloak-only row nulls just the cloak.
+        let rows = cape_rows(Some(&cape("cloak-1")), None);
+        let dto = dto_without(&rows, Some("cloak-1"), None, 0);
+        assert_eq!(dto.cloak, Some(None));
+        assert!(dto.elytra.is_none());
+        assert!(dto.accessories.is_none());
+    }
+
+    #[test]
+    fn removing_one_mirror_keeps_the_other_limb() {
+        // Java skips only the accessory whose id **and** mirror match the removed row.
+        let rows = [row("tail", false), row("tail", true), row("ears", false)];
+        let dto = dto_without(&rows, None, None, 1);
+        assert!(dto.cloak.is_none() && dto.elytra.is_none());
+        let accessories = dto.accessories.expect("accessories are sent");
+        assert_eq!(accessories.len(), 2);
+        assert_eq!(accessories[0].id, "tail");
+        assert!(!accessories[0].mirrored);
+        assert_eq!(accessories[1].id, "ears");
     }
 
     #[test]
@@ -1350,12 +1500,15 @@ mod tests {
         assert_eq!(snapshot.name, "Azael");
         assert_eq!(snapshot.outfit_id.as_deref(), Some("outfit-1"));
         assert_eq!(snapshot.outfit_name.as_deref(), Some("My first outfit"));
-        assert!(snapshot.elytra.is_none());
-        assert_eq!(snapshot.rows.len(), 1);
-        assert_eq!(snapshot.rows[0].name, "Gray Cat Tail");
-        assert_eq!(snapshot.rows[0].attach, Attach::Body);
-        assert_eq!(snapshot.rows[0].offset, [1.0, 2.0, 3.0]);
-        assert_eq!(snapshot.cloak.as_ref().expect("cloak").name, "Shoji");
+        assert_eq!(snapshot.cloak_id.as_deref(), Some("cloak-1"));
+        assert!(snapshot.elytra_id.is_none());
+        // Cape rows come first, then the accessories in outfit order.
+        assert_eq!(snapshot.rows.len(), 2);
+        assert_eq!(snapshot.rows[0].name, "Shoji");
+        assert_eq!(snapshot.rows[0].attach, Attach::Cloak);
+        assert_eq!(snapshot.rows[1].name, "Gray Cat Tail");
+        assert_eq!(snapshot.rows[1].attach, Attach::Body);
+        assert_eq!(snapshot.rows[1].offset, [1.0, 2.0, 3.0]);
         assert!(snapshot.has_outfit());
     }
 
