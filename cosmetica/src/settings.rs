@@ -37,6 +37,14 @@ pub fn load(dir: &Path) -> Settings {
     if let Some(v) = map.get("auto_login").and_then(|v| v.as_bool()) {
         s.auto_login = v;
     }
+    // The Java client settings that have no `/cosmetica` command (their own screen owns them);
+    // the keys are Java's `cosmetica.properties` names.
+    if let Some(v) = map.get("toggle_outfit_wheel").and_then(|v| v.as_bool()) {
+        s.toggle_outfit_wheel = v;
+    }
+    if let Some(v) = map.get("show_own_nametag").and_then(|v| v.as_bool()) {
+        s.show_own_nametag = v;
+    }
     s
 }
 
@@ -47,6 +55,14 @@ pub fn save(dir: &Path, s: &Settings) -> std::io::Result<()> {
         map.insert((*name).to_owned(), serde_json::Value::Bool(*get(&mut s)));
     }
     map.insert("auto_login".to_owned(), serde_json::Value::Bool(s.auto_login));
+    map.insert(
+        "toggle_outfit_wheel".to_owned(),
+        serde_json::Value::Bool(s.toggle_outfit_wheel),
+    );
+    map.insert(
+        "show_own_nametag".to_owned(),
+        serde_json::Value::Bool(s.show_own_nametag),
+    );
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join("settings.json.part");
     std::fs::write(&tmp, serde_json::to_vec_pretty(&serde_json::Value::Object(map)).unwrap_or_default())?;
@@ -176,5 +192,47 @@ fn set_auto_login(host: &mut dyn ClientHost, on: bool) {
             }
         }
         None => say(host, "no config folder yet".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "cosmetica-settings-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn the_java_client_settings_round_trip() {
+        let dir = scratch("round-trip");
+        let mut settings = Settings::default();
+        // Java's defaults: the wheel is hold-to-show and the own nametag is drawn.
+        assert!(!settings.toggle_outfit_wheel);
+        assert!(settings.show_own_nametag);
+        settings.toggle_outfit_wheel = true;
+        settings.show_own_nametag = false;
+        save(&dir, &settings).expect("settings are written");
+        let loaded = load(&dir);
+        assert!(loaded.toggle_outfit_wheel);
+        assert!(!loaded.show_own_nametag);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_settings_file_keeps_the_java_defaults() {
+        let dir = scratch("old-file");
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        std::fs::write(dir.join("settings.json"), b"{\"capes\": false}").expect("old settings");
+        let loaded = load(&dir);
+        assert!(!loaded.show_capes);
+        assert!(!loaded.toggle_outfit_wheel);
+        assert!(loaded.show_own_nametag);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

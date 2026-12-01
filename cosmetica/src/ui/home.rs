@@ -1,6 +1,6 @@
 //! Cosmetica's main screen (Java `HomeScreen`): player preview, current outfit, the Cloak/Elytra
 //! switch, the outfit's cape/accessory rows with remove buttons, Change Outfit, Skin Customization,
-//! the browse ("+") button and the top icon bar.
+//! the browse ("+") button, Java's top icon bar and its Done / web-panel footer.
 //!
 //! View contract (called from `ui/hooks.rs`; keep these signatures):
 //! - `on_open(host)` once when the view opens (start fetches here, never block);
@@ -10,31 +10,40 @@
 //!   return true when consumed; `tick(host)` runs every client tick while the view is up.
 //! State lives in this file's own statics; network work goes through `super::run_job`.
 //!
-//! Java sources: `gui/AbstractHomeScreen.java:70-231` (two 50 % halves, top icon bar, MenuEndSelection
-//! footer), `gui/HomeScreen.java:80-130` (right menu: the account's cosmetics, or the offline block),
-//! `gui/widget/OutfitPlayer.java:78-137` (3D self, outfit name, Cloak/Elytra SlideToggle, Change
-//! Outfit, Skin Customization), `gui/widget/CosmeticsList.java:49-79` and
+//! Java sources: `gui/AbstractHomeScreen.java:70-231` (two 50 % halves, `createTopButtons`, the
+//! `MenuEndSelection` footer), `gui/HomeScreen.java:80-130` (right menu: the account's cosmetics, or
+//! the offline block), `gui/widget/OutfitPlayer.java:78-137` (3D self, outfit name, Cloak/Elytra
+//! SlideToggle, Change Outfit, Skin Customization), `gui/widget/CosmeticsList.java:49-79` and
 //! `gui/widget/CosmeticEntry.java:96-226` (list rows and the "+" button),
 //! `gui/ConfirmRemoveCosmeticScreen.java:71-129` (the removal PATCH body).
+//!
+//! The top bar is `createTopButtons` exactly: gear → Settings, `external_capes.png` → External
+//! capes, `lore.png` → Style nametag (the last two disabled with `tooltip.cosmetica.offline` while
+//! signed out), then a flex spacer, the Discord invite (`ExternalURLButton`, signed in only) and
+//! the reload button (own user + every player's cosmetics, disabled for 15 s, tooltip
+//! `tooltip.cosmetica.reloadCosmetics`). `IconButton`s are 20x20 with no gaps, flush to the screen
+//! edges. The footer is `MenuEndSelection` ([`super::menu_end`]): Done plus the round web-panel
+//! icon; the web panel used to live in the top bar, Java always had it here.
 //!
 //! Deliberate differences, all caused by the host API:
 //! * The preview turns to follow the cursor (`GuiEntityLook::At`), the wheel's own fallback: the mod
 //!   screen's dispatch (`ui/hooks.rs`) delivers no mouse-drag callback, so the Java drag-to-rotate
 //!   (`RotatableGUIPlayer`) has no entry point here.
-//! * Java puts the web panel button next to Done; the task puts it in the top-right bar, and the host
-//!   exposes no "open URL", so it copies the signed-in URL to the clipboard and posts it in chat.
+//! * No "open URL", so the Discord invite and the web panel copy their link to the clipboard and
+//!   post it in chat (Java opens a browser).
 //! * Java's per-accessory options editor (offset, mirrored, hide flags) is not ported yet; a row's
 //!   body press does nothing.
 
+use super::menu_end;
 use super::{Screen, account, describe_error, open, run_job, tex, ui};
 use crate::api::{
     AnimatedTextureCosmetic, CosmeticaUser, CreateOutfitAccessoryDto, CreateOutfitDto, Outfit,
     OutfitAccessory,
 };
 use crate::store::store;
-use mod_api::client::widgets::{Button, ScreenWidgets};
+use mod_api::client::widgets::ScreenWidgets;
 use mod_api::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 // Colours from `gui/GuiUtils.java:41-53`.
@@ -163,15 +172,18 @@ impl Snapshot {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Action {
     Settings,
-    Wardrobe,
+    ExternalCapes,
     StyleNametag,
+    /// Change Outfit / Equip Outfit (`OutfitPlayer.build`).
+    Wardrobe,
     /// The Cloak/Elytra SlideToggle.
     ToggleElytra,
     /// Close this screen, then open vanilla's Skin Customization page (`OutfitPlayer.build`).
     SkinCustomization,
     Browse,
     Discord,
-    WebPanel,
+    /// Reload the own user and every player's cosmetics (`createTopButtons`' reload button).
+    Reload,
     SignIn,
     /// Remove row `n`.
     Remove(usize),
@@ -214,6 +226,26 @@ fn cell() -> &'static Mutex<Home> {
 /// `OutfitPlayer.showingElytra`: the Cloak/Elytra switch survives screen closes, and `on_open`
 /// applies it to `store().preview_show_elytra` again (the hooks clear the store on close).
 static SHOWING_ELYTRA: AtomicBool = AtomicBool::new(false);
+
+/// `AbstractHomeScreen.reloadDisabled`: epoch milliseconds before which the reload button does
+/// nothing again (0 while it is enabled). Java schedules the re-enable 15 s after the press.
+static RELOAD_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+const RELOAD_COOLDOWN_MS: u64 = 15_000;
+
+/// `ExternalURLButton.clicked`: the "Copied URL!" tooltip stays until the pointer leaves the button.
+static DISCORD_COPIED: AtomicBool = AtomicBool::new(false);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Whether the 15 s reload cooldown is still running.
+fn reload_disabled() -> bool {
+    now_ms() < RELOAD_UNTIL_MS.load(Ordering::Relaxed)
+}
 
 fn state() -> MutexGuard<'static, Home> {
     match cell().lock() {
@@ -391,10 +423,10 @@ fn dto_without(
 struct Layout {
     title: [f32; 2],
     gear: [f32; 4],
-    wardrobe: [f32; 4],
+    external_capes: [f32; 4],
     lore: [f32; 4],
     discord: [f32; 4],
-    internet: [f32; 4],
+    reload: [f32; 4],
     name_y: f32,
     preview: [f32; 4],
     outfit_y: f32,
@@ -416,8 +448,9 @@ fn layout(rect: [f32; 4]) -> Layout {
     let [x, y, w, h] = rect;
     let cx = x + w / 2.0;
     let left_cx = x + w * 0.25;
-    let content_top = y + 30.0;
-    let done = [cx - 75.0, y + h - 26.0, 150.0, 20.0];
+    let content_top = y + 34.0;
+    // `MenuEndSelection`: Done plus the round web-panel icon, 12 px above the bottom edge.
+    let (done, _) = menu_end::rects(rect);
     let footer = done[1];
 
     // The left column is one vertical stack (name, model, outfit name, slots, buttons), centred in
@@ -472,12 +505,15 @@ fn layout(rect: [f32; 4]) -> Layout {
     let confirm_no = [confirm[0] + 16.0 + bw, by, bw, 20.0];
 
     Layout {
-        title: [cx, y + 8.0],
-        gear: [x + 6.0, y + 6.0, ICON, ICON],
-        wardrobe: [x + 28.0, y + 6.0, ICON, ICON],
-        lore: [x + 50.0, y + 6.0, ICON, ICON],
-        discord: [x + w - 46.0, y + 6.0, ICON, ICON],
-        internet: [x + w - 24.0, y + 6.0, ICON, ICON],
+        // Kupe's `Screen` title: centred, 15 px down (`TITLE_DEFAULT_STYLE`'s top margin).
+        title: [cx, y + 15.0],
+        // `createTopButtons`: a row of 20x20 `IconButton`s with no gaps, flush to the edge.
+        gear: [x, y, ICON, ICON],
+        external_capes: [x + ICON, y, ICON, ICON],
+        lore: [x + 2.0 * ICON, y, ICON, ICON],
+        // The flex spacer, then Discord and reload flush to the right edge.
+        discord: [x + w - 2.0 * ICON, y, ICON, ICON],
+        reload: [x + w - ICON, y, ICON, ICON],
         name_y,
         preview,
         outfit_y,
@@ -556,24 +592,19 @@ pub fn on_open(_host: &mut dyn ClientHost) {
     account::refresh(false);
 }
 
-/// `screen_init_post`: mount Done. Every other control is painted and hit-tested by this view, so its
-/// enabled state can follow the account the moment it loads (a mounted button's state is fixed).
+/// `screen_init_post`: mount Done. Every other control is painted and hit-tested by this view, so
+/// its enabled state can follow the account the moment it loads (a mounted button's state is fixed).
 pub fn init_widgets(
     _host: &dyn ClientHost,
     screen: &ScreenView<'_>,
     widgets: &mut dyn ScreenWidgets,
 ) {
-    let done = layout(screen.rect).done;
-    widgets.add_button(Button::new(
-        done,
-        Text::translate("gui.done", vec![]),
-        |_state, host| {
-            super::back(host);
-        },
-    ));
+    // Java's `MenuEndSelection`: Done plus the web-panel icon (`super::menu_end`).
+    menu_end::add_done(screen, widgets);
 }
 
 pub fn tick(host: &mut dyn ClientHost) {
+    menu_end::tick(host);
     refresh();
     let actions = {
         let mut st = state();
@@ -582,8 +613,9 @@ pub fn tick(host: &mut dyn ClientHost) {
     for action in actions {
         match action {
             Action::Settings => open(host, Screen::Settings),
-            Action::Wardrobe => open(host, Screen::Wardrobe),
+            Action::ExternalCapes => open(host, Screen::ExternalCapes),
             Action::StyleNametag => open(host, Screen::StyleNametag),
+            Action::Wardrobe => open(host, Screen::Wardrobe),
             Action::ToggleElytra => toggle_elytra(),
             Action::SkinCustomization => {
                 // Java swaps the screen for vanilla's page (`OutfitPlayer.build`); the one-shot
@@ -592,8 +624,11 @@ pub fn tick(host: &mut dyn ClientHost) {
                 crate::requests::open_skin_customization();
             }
             Action::Browse => super::browse::open_for(host, ""),
-            Action::Discord => copy_and_say(host, DISCORD, "Join our Discord!"),
-            Action::WebPanel => request_web_panel(),
+            Action::Discord => {
+                DISCORD_COPIED.store(true, Ordering::Relaxed);
+                menu_end::copy_and_say(host, DISCORD, "Join our Discord!");
+            }
+            Action::Reload => reload_cosmetics(host),
             Action::SignIn => {
                 let line = super::hooks::request_login(host);
                 ui().note(line);
@@ -649,31 +684,23 @@ fn refresh() {
 
 // --------------------------------------------------------------------------- actions
 
-/// Copy `url` and post it in chat: the host has no "open URL", so this is the web-panel stand-in.
-fn copy_and_say(host: &mut dyn ClientHost, url: &str, what: &str) {
-    let copied = host.set_clipboard_text(url);
-    let line = if copied {
-        format!("{what} {url} (copied to the clipboard)")
-    } else {
-        format!("{what} {url}")
-    };
-    let _ = host.chat_line(Text::literal(line.clone()));
-    ui().say(host, line, false);
-}
-
-/// `Cosmetica.openWebPanel("home")`: a 2-minute single-use token, then the signed-in URL.
-fn request_web_panel() {
-    run_job(
-        "home-web",
-        |api| api.exchange_token().map_err(|e| describe_error(&e)),
-        |host: &mut dyn ClientHost, result| match result {
-            Ok(token) => {
-                let url = format!("https://cosmetica.cc/login?token={token}&state=home");
-                copy_and_say(host, &url, "Cosmetica web panel:");
-            }
-            Err(e) => ui().say(host, format!("Could not open the web panel: {e}"), true),
-        },
-    );
+/// `createTopButtons`' reload button: reload the own cosmetics (`UsersApi.getSelf` →
+/// `SelfCosmeticManager.update`, here [`account::refresh`] and a self invalidation) and every
+/// player's (`ApiCosmeticManager.lookUpGameProfile` for each player whose cosmetics were loaded,
+/// here [`crate::store::Store::reload_all`]). Disabled for 15 s afterwards; Java's scheduler used
+/// the same delay so a player cannot hammer the API.
+fn reload_cosmetics(host: &mut dyn ClientHost) {
+    if reload_disabled() {
+        return;
+    }
+    RELOAD_UNTIL_MS.store(now_ms().saturating_add(RELOAD_COOLDOWN_MS), Ordering::Relaxed);
+    // Own cosmetics: Java only asks while authenticated, and clears the cache otherwise.
+    if super::jwt().is_some() {
+        account::refresh(true);
+        super::invalidate_self();
+    }
+    store().reload_all();
+    ui().say(host, "Reloaded all cosmetics.", false);
 }
 
 /// One `PATCH /outfits/{id}` with the row's cosmetic removed (`ConfirmRemoveCosmeticScreen.onConfirm`).
@@ -747,12 +774,18 @@ pub fn click(_host: &dyn ClientHost, screen: &ScreenView<'_>, button: i32) -> bo
         return true;
     }
 
+    // The Done footer's web-panel icon (`MenuEndSelection`).
+    if menu_end::click(screen, button) {
+        return true;
+    }
+
     if contains(l.gear, m) {
         state().pending.push(Action::Settings);
         return true;
     }
-    if contains(l.wardrobe, m) {
-        state().pending.push(Action::Wardrobe);
+    // `createTopButtons`: external capes and the nametag style are disabled while signed out.
+    if contains(l.external_capes, m) && signed_in {
+        state().pending.push(Action::ExternalCapes);
         return true;
     }
     if contains(l.lore, m) && signed_in {
@@ -769,12 +802,13 @@ pub fn click(_host: &dyn ClientHost, screen: &ScreenView<'_>, button: i32) -> bo
         state().pending.push(Action::SkinCustomization);
         return true;
     }
-    if contains(l.discord, m) {
+    // Java adds the Discord button only while authenticated (or with a Mojang session).
+    if contains(l.discord, m) && signed_in {
         state().pending.push(Action::Discord);
         return true;
     }
-    if contains(l.internet, m) && signed_in {
-        state().pending.push(Action::WebPanel);
+    if contains(l.reload, m) && !reload_disabled() {
+        state().pending.push(Action::Reload);
         return true;
     }
     // Java's SlideToggle is never disabled, outfit or not (`OutfitPlayer.build`).
@@ -830,6 +864,31 @@ fn blit_png(draw: &mut dyn DrawContext, path: &str, dst: [f32; 4], tex_size: [i3
     };
     let region = GuiBlitRegion::new([0.0, 0.0], tex_size, tex_size);
     let _ = draw.draw_gui(&mut |canvas| canvas.texture(&id, dst, region, tint));
+}
+
+/// One `IconButton` (`gui/widget/IconButton.java:70-100`): a vanilla 20x20 button with the icon
+/// over it, at 0.8 alpha and the disabled sprite while it cannot be pressed.
+fn icon_button(
+    draw: &mut dyn DrawContext,
+    rect: [f32; 4],
+    texture: &str,
+    enabled: bool,
+    hovered: bool,
+) {
+    let sprite = if !enabled {
+        "widget/button_disabled"
+    } else if hovered {
+        "widget/button_highlighted"
+    } else {
+        "widget/button"
+    };
+    draw.gui_nine_slice(sprite, rect, 0xFF_FF_FF_FF);
+    let tint = if enabled { TEXT } else { 0xCC_FF_FF_FF };
+    blit_png(draw, texture, rect, [20, 20], tint);
+}
+
+fn tooltip(draw: &mut dyn DrawContext, line: &str, at: [f32; 2]) {
+    let _ = draw.gui_tooltip(&[Text::literal(line)], at);
 }
 
 fn blit_thumb(draw: &mut dyn DrawContext, url: &str, dst: [f32; 4], tint: u32) {
@@ -959,45 +1018,67 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
 
     // The blurred, dimmed world behind is drawn for every Cosmetica menu by `hooks::screen_render_pre`.
 
-    // Title and icon bar.
+    // `createTopButtons`: 20x20 icon buttons flush to the edges (Kupe's root lays the row out with
+    // no margins), gear / external capes / lore on the left, Discord and reload on the right.
     centre_text(draw, "Cosmetica", l.title[0], l.title[1], TEXT, true);
-    blit_png(
+    icon_button(draw, l.gear, "cosmetica:textures/gui/home_gear.png", true, contains(l.gear, m));
+    icon_button(
         draw,
-        "cosmetica:textures/gui/home_gear.png",
-        l.gear,
-        [20, 20],
-        TEXT,
+        l.external_capes,
+        "cosmetica:textures/gui/home_external_capes.png",
+        signed_in,
+        contains(l.external_capes, m),
     );
-    blit_png(
+    icon_button(
         draw,
-        "cosmetica:textures/gui/home_wardrobe.png",
-        l.wardrobe,
-        [20, 20],
-        TEXT,
-    );
-    let lore_tint = if signed_in { TEXT } else { 0x80_FF_FF_FF };
-    blit_png(
-        draw,
-        "cosmetica:textures/gui/home_lore.png",
         l.lore,
-        [20, 20],
-        lore_tint,
+        "cosmetica:textures/gui/home_lore.png",
+        signed_in,
+        contains(l.lore, m),
     );
-    blit_png(
+    if signed_in {
+        // Java adds the Discord button only when authenticated (`createTopButtons`).
+        icon_button(
+            draw,
+            l.discord,
+            "cosmetica:textures/gui/home_discord.png",
+            true,
+            contains(l.discord, m),
+        );
+    } else {
+        DISCORD_COPIED.store(false, Ordering::Relaxed);
+    }
+    let reload_on = !reload_disabled();
+    icon_button(
         draw,
-        "cosmetica:textures/gui/home_discord.png",
-        l.discord,
-        [20, 20],
-        TEXT,
+        l.reload,
+        "cosmetica:textures/gui/home_reload.png",
+        reload_on,
+        contains(l.reload, m),
     );
-    let web_tint = if signed_in { TEXT } else { 0x80_FF_FF_FF };
-    blit_png(
-        draw,
-        "cosmetica:textures/gui/home_internet.png",
-        l.internet,
-        [20, 20],
-        web_tint,
-    );
+
+    // Java's `Style` `TOOLTIP`s: the two auth-gated buttons explain why they are dead, the
+    // external-URL buttons say what they do (`tooltip.cosmetica.copiedURL` once pressed). The line
+    // is drawn at the end of the frame so nothing paints over it.
+    if !contains(l.discord, m) {
+        // `ExternalURLButton.mouseMoved`: leaving the button clears the "Copied URL!" state.
+        DISCORD_COPIED.store(false, Ordering::Relaxed);
+    }
+    let top_tooltip: Option<&'static str> = if contains(l.external_capes, m) && !signed_in {
+        Some(menu_end::OFFLINE)
+    } else if contains(l.lore, m) && !signed_in {
+        Some(menu_end::OFFLINE)
+    } else if signed_in && contains(l.discord, m) {
+        Some(if DISCORD_COPIED.load(Ordering::Relaxed) {
+            "Copied URL!"
+        } else {
+            "Join our Discord!"
+        })
+    } else if contains(l.reload, m) {
+        Some("Reload All Cosmetics")
+    } else {
+        None
+    };
 
     // Nametag line: the account's icon and name above the model (`OutfitPlayer.build`).
     let name_width = draw.text_width(&snapshot.name);
@@ -1224,6 +1305,13 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
         );
     }
 
+    // `MenuEndSelection` last, so its tooltip is not painted over (Done is a mounted widget and
+    // paints itself). The top bar's tooltip follows it for the same reason.
+    menu_end::draw(draw, screen, signed_in);
+    if let Some(line) = top_tooltip {
+        tooltip(draw, line, m);
+    }
+
     // The removal dialog (`ConfirmRemoveCosmeticScreen`), over everything.
     if let Some(index) = confirm {
         if let Some(row) = snapshot.rows.get(index) {
@@ -1342,10 +1430,10 @@ mod tests {
             };
             for r in [
                 l.gear,
-                l.wardrobe,
+                l.external_capes,
                 l.lore,
                 l.discord,
-                l.internet,
+                l.reload,
                 l.preview,
                 l.toggle,
                 l.change,
@@ -1369,6 +1457,42 @@ mod tests {
             // The + stays above the panel's bottom edge.
             assert!(l.plus[1] + l.plus[3] <= l.panel[1] + l.panel[3]);
         }
+    }
+
+    #[test]
+    fn the_top_bar_is_java_create_top_buttons() {
+        for rect in [[0.0, 0.0, 320.0, 240.0], [0.0, 0.0, 960.0, 540.0]] {
+            let l = layout(rect);
+            let [x, y, w, h] = rect;
+            // Flush to the top corners, 20x20 each, no gaps, in call order.
+            assert_eq!(l.gear, [x, y, ICON, ICON]);
+            assert_eq!(l.external_capes[0], x + ICON);
+            assert_eq!(l.lore[0], x + 2.0 * ICON);
+            assert_eq!(l.lore[1], y);
+            assert_eq!(l.reload[0] + l.reload[2], x + w);
+            assert_eq!(l.discord[0] + l.discord[2], l.reload[0]);
+            // The two groups never meet, even on the narrowest screen.
+            assert!(l.lore[0] + l.lore[2] < l.discord[0]);
+            // Done is Java's 200 px button, the web-panel icon its 20 px neighbour.
+            assert_eq!(l.done[2], 200.0);
+            assert_eq!(l.done[1] + l.done[3], y + h - 12.0);
+        }
+    }
+
+    #[test]
+    fn the_reload_button_is_disabled_for_fifteen_seconds() {
+        // The cooldown is an epoch-milliseconds deadline: disabled strictly before it.
+        RELOAD_UNTIL_MS.store(0, Ordering::Relaxed);
+        assert!(!reload_disabled());
+        assert_eq!(RELOAD_COOLDOWN_MS, 15_000);
+        RELOAD_UNTIL_MS.store(
+            now_ms().saturating_add(RELOAD_COOLDOWN_MS),
+            Ordering::Relaxed,
+        );
+        assert!(reload_disabled());
+        RELOAD_UNTIL_MS.store(now_ms().saturating_sub(1), Ordering::Relaxed);
+        assert!(!reload_disabled());
+        RELOAD_UNTIL_MS.store(0, Ordering::Relaxed);
     }
 
     #[test]

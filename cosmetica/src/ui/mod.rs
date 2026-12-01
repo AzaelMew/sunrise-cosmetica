@@ -16,8 +16,10 @@
 pub mod account;
 pub mod browse;
 pub mod capes;
+pub mod cloud_settings;
 pub mod home;
 pub mod hooks;
+pub mod menu_end;
 pub mod settings_screen;
 pub mod style;
 pub mod wardrobe;
@@ -247,7 +249,10 @@ pub fn open(host: &mut dyn ClientHost, kind: Screen) {
     match kind {
         Screen::Wheel => request_outfits(false),
         Screen::Sniper => request_snipe_meta(),
-        Screen::Settings => {}
+        Screen::Settings => {
+            // The Java settings screen re-reads the own user so `DISPLAY_SETTINGS` is complete.
+            account::refresh(false);
+        }
         Screen::Home => home::on_open(host),
         Screen::Browse => browse::on_open(host),
         Screen::Wardrobe => wardrobe::on_open(host),
