@@ -1252,7 +1252,10 @@ impl PanelButton {
         match self.control {
             Control::Equip | Control::Cancel => true,
             Control::Mirror => config.is_accessory(),
-            Control::Cloak | Control::Elytra => matches!(config.kind, Kind::Cape { .. }),
+            // `CapeOptions` draws a toggle only for the slots the cape supports (`flags` bit 0
+            // cloak, bit 1 elytra).
+            Control::Cloak => matches!(config.kind, Kind::Cape { cloak: true, .. }),
+            Control::Elytra => matches!(config.kind, Kind::Cape { elytra: true, .. }),
             Control::VisibilityToggle | Control::Flag(_) => config.is_accessory(),
             Control::SignIn | Control::Back => true,
         }
