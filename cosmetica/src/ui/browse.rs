@@ -1586,8 +1586,8 @@ fn draw_row(draw: &mut dyn DrawContext, entry: &Entry, rect: [f32; 4], selected:
     let thumb = [rect[0] + 3.0, rect[1] + 3.0, THUMB, THUMB];
     match entry.thumb.as_deref() {
         Some(url) => {
-            // Java asks for up to 8 frames of the thumbnail (`CosmeticEntry.java:489-493`).
-            store().want_texture(url, 8, false);
+            // Java's 8 turntable views (`CosmeticEntry.java:489-493`) are cut to the first one when
+            // the thumbnail is decoded (`image::crop_tile_strips`).
             match tex::image(url) {
                 Some(image) => {
                     let region = tex::region(&image);

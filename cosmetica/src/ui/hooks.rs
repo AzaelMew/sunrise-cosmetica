@@ -114,6 +114,15 @@ pub fn screen_render_pre(host: &dyn ClientHost, draw: &mut dyn DrawContext, scre
         return Flow::Continue;
     }
     let Some(u) = try_ui() else { return Flow::Continue };
+    if !matches!(u.screen, Some(Screen::Wheel) | Some(Screen::Sniper) | None) {
+        // Vanilla's `Screen.renderBackground` for the Java menus: blur, then the dark in-world
+        // menu background (or the opaque one with no world).
+        let in_world = host.local_player().is_some();
+        if in_world && host.menu_blur_radius() > 0.0 {
+            host.apply_screen_blur();
+        }
+        draw.draw_menu_background(screen.rect, in_world);
+    }
     match u.screen {
         Some(Screen::Settings) => settings_screen::draw(host, draw, screen, &u),
         Some(Screen::Wheel) => wheel::draw(draw, screen, &u),
@@ -175,6 +184,15 @@ pub fn screen_key_pressed_pre(host: &dyn ClientHost, event: &mut ScreenKeyPresse
         Some(Screen::ExternalCapes) => super::capes::key(host, event.key),
         _ => false,
     };
+    let consumed = consumed || {
+        // Escape on a screen opened from another Cosmetica screen returns to it (Kupe's parent).
+        let mut u = ui();
+        let back = event.key == "key.keyboard.escape" && !u.parents.is_empty();
+        if back {
+            u.pending_back = true;
+        }
+        back
+    };
     if consumed {
         event.cancelled = true;
     }
@@ -226,10 +244,16 @@ pub fn screen_closing(event: &mut ScreenClosingEvent<'_>) {
         st.preview_show_elytra = false;
     }
     let mut u = ui();
+    if u.switching {
+        // `ui::open` is replacing our screen with another of ours.
+        return;
+    }
     u.screen = None;
     u.snipe = None;
     u.status = None;
     u.wheel_hold = 0;
+    u.parents.clear();
+    u.pending_back = false;
 }
 
 // ------------------------------------------------------------------ client tick
@@ -237,6 +261,9 @@ pub fn screen_closing(event: &mut ScreenClosingEvent<'_>) {
 /// Poll the three Controls mappings (`Keybinds.processKeybinds`) and apply worker results.
 pub fn tick(host: &mut dyn ClientHost) {
     pump(host);
+    if ui().pending_back {
+        super::back(host);
+    }
     poll_keys(host);
     wheel::tick(host);
     sniper::tick();

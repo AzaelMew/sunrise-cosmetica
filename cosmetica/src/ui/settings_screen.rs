@@ -10,7 +10,7 @@
 //! account session belongs to the auth task.
 
 use super::hooks;
-use super::{Ui, close, save_settings};
+use super::{Ui, save_settings};
 use crate::settings::FIELDS;
 use crate::store::store;
 use mod_api::client::widgets::{Button, ScreenWidgets};
@@ -90,7 +90,7 @@ pub fn init_widgets(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mu
         },
     ));
     widgets.add_button(Button::new([cx + 4.0, bottom, BUTTON_W, h], Text::translate("gui.done", vec![]), |_state, host| {
-        close(host);
+        super::back(host);
     }));
 }
 

@@ -137,6 +137,13 @@ pub struct Ui {
     /// Ticks the outfit-wheel key has been up while the wheel is open (hold-to-show).
     pub wheel_hold: u8,
     pub snipe: Option<SnipeTarget>,
+    /// Kupe's parent chain: the Cosmetica screens to return to (Done/Escape go back one, as
+    /// `KupeScreen.onClose` sets the parent screen).
+    pub parents: Vec<Screen>,
+    /// Escape asked to go back; done on the next tick (the key hook can't open screens).
+    pub pending_back: bool,
+    /// Set while `open` swaps our screen for another, so `screen_closing` knows it isn't a close.
+    pub switching: bool,
 }
 
 impl Ui {
@@ -150,6 +157,9 @@ impl Ui {
             wheel_page: 0,
             wheel_hold: 0,
             snipe: None,
+            parents: Vec::new(),
+            pending_back: false,
+            switching: false,
         }
     }
 
@@ -198,8 +208,30 @@ fn ui_mutex() -> &'static Mutex<Ui> {
 /// Open view `kind` on the mod screen, replacing whatever is open.
 pub fn open(host: &mut dyn ClientHost, kind: Screen) {
     let tick = store().tick;
+    let ours = host.mod_screen() == Some(MOD_ID);
     {
         let mut u = ui();
+        let prev = if ours { u.screen } else { None };
+        match prev {
+            None => u.parents.clear(),
+            Some(prev) => {
+                if let Some(at) = u.parents.iter().position(|s| *s == kind) {
+                    // Going back to a screen already in the chain (Done, Back, Escape).
+                    u.parents.truncate(at);
+                } else if prev != kind && !matches!(prev, Screen::Wheel | Screen::Sniper) {
+                    u.parents.push(prev);
+                }
+            }
+        }
+        u.switching = true;
+    }
+    // Replace any open screen (the mod screen included) so `screen_init_post` mounts this view's
+    // widgets; the engine discards the previous screen's mounted widgets after the callback returns.
+    // Closing runs `hooks::screen_closing` at once, which forgets the view: set it afterwards.
+    host.mod_screen_close(MOD_ID);
+    {
+        let mut u = ui();
+        u.switching = false;
         u.screen = Some(kind);
         u.opened_tick = tick;
         u.status = None;
@@ -207,11 +239,10 @@ pub fn open(host: &mut dyn ClientHost, kind: Screen) {
             u.wheel_page = 0;
         }
     }
-    // Replace any open screen (the mod screen included) so `screen_init_post` mounts this view's
-    // widgets; the engine discards the previous screen's mounted widgets after the callback returns.
-    host.mod_screen_close(MOD_ID);
     if !host.mod_screen_open(MOD_ID) {
-        ui().screen = None;
+        let mut u = ui();
+        u.screen = None;
+        u.parents.clear();
     }
     match kind {
         Screen::Wheel => request_outfits(false),
@@ -225,6 +256,20 @@ pub fn open(host: &mut dyn ClientHost, kind: Screen) {
     }
 }
 
+/// Java's `Screens.closeCurrentScreen` / Escape on a Kupe screen: return to the Cosmetica screen
+/// this one was opened from, or close if there is none.
+pub fn back(host: &mut dyn ClientHost) {
+    let parent = {
+        let mut u = ui();
+        u.pending_back = false;
+        u.parents.last().copied()
+    };
+    match parent {
+        Some(parent) => open(host, parent),
+        None => close(host),
+    }
+}
+
 /// Close the mod screen, if it is ours.
 pub fn close(host: &mut dyn ClientHost) {
     if host.mod_screen() == Some(MOD_ID) {
@@ -232,6 +277,7 @@ pub fn close(host: &mut dyn ClientHost) {
         let mut u = ui();
         u.screen = None;
         u.snipe = None;
+        u.parents.clear();
     }
 }
 

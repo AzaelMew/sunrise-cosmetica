@@ -470,6 +470,8 @@ struct ConnectionRow {
 #[derive(Clone, Debug)]
 struct IconCell {
     url: Option<String>,
+    /// The icon's animation frames, stacked vertically in its texture.
+    frames: u32,
     unlocked: bool,
     selected: bool,
 }
@@ -649,10 +651,11 @@ fn frame(rect: [f32; 4], user: Option<&CosmeticaUser>) -> Option<Frame> {
             let mut cells = Vec::with_capacity(grid.capacity());
             for slot in first..(first + grid.capacity()).min(icons.len() + 1) {
                 if slot == 0 {
-                    cells.push(IconCell { url: None, unlocked: true, selected: selected_id.is_none() });
+                    cells.push(IconCell { url: None, frames: 1, unlocked: true, selected: selected_id.is_none() });
                 } else if let Some(icon) = icons.get(slot - 1) {
                     cells.push(IconCell {
                         url: icon_url(icon),
+                        frames: (icon.frames.max(1.0)) as u32,
                         unlocked: icon.unlocked,
                         selected: icon.id.is_some() && icon.id == selected_id,
                     });
@@ -661,7 +664,7 @@ fn frame(rect: [f32; 4], user: Option<&CosmeticaUser>) -> Option<Frame> {
             (cells, FeedState::Ready)
         }
         other => (
-            vec![IconCell { url: None, unlocked: true, selected: selected_id.is_none() }],
+            vec![IconCell { url: None, frames: 1, unlocked: true, selected: selected_id.is_none() }],
             feed_state(other),
         ),
     };
@@ -1696,7 +1699,7 @@ fn draw_icon_panel(draw: &mut dyn DrawContext, layout: &Layout, frame: &Frame, s
                     // `SelectableIcon`: a 20x20 image inside the cell, dimmed when locked.
                     let inner_rect = [rect[0] + 5.0, rect[1] + 5.0, 20.0, 20.0];
                     let tint = if cell.unlocked { 0xFF_FF_FF_FF } else { 0x99_FF_FF_FF };
-                    match tex::image(url) {
+                    match tex::image_frames(url, cell.frames) {
                         Some(image) => blit(inner, &image, inner_rect, tint),
                         None => inner.fill(inner_rect, 0x40_60_60_80),
                     }

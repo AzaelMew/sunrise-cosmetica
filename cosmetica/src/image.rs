@@ -1461,3 +1461,60 @@ mod downscale_tests {
         assert_eq!(&out.data[0..4], &[255, 0, 0, 127]);
     }
 }
+
+
+/// Java's UI thumbnails (`CosmeticEntry.getOrCreateThumb`, wardrobe/wheel outfit tiles) are built
+/// with `.frames(8, …).ignoreTilesheet(true)`: every thumbnail frame is a strip of 8 turntable
+/// views and only the first view is shown (`heightDivider` 8). Keep the top `1/divider` of each of
+/// the `frames` stacked frames. A frame shorter than `divider` rows is kept whole.
+pub fn crop_tile_strips(img: Rgba, frames: u32, divider: u32) -> Rgba {
+    let frames = frames.max(1);
+    let divider = divider.max(1);
+    let frame_h = img.height / frames;
+    let tile_h = frame_h / divider;
+    if divider == 1 || tile_h == 0 || frame_h * frames != img.height {
+        return img;
+    }
+    let row = img.width as usize * 4;
+    let mut data = Vec::with_capacity(row * (tile_h * frames) as usize);
+    for f in 0..frames {
+        let start = (f * frame_h) as usize * row;
+        data.extend_from_slice(&img.data[start..start + tile_h as usize * row]);
+    }
+    Rgba { width: img.width, height: tile_h * frames, data }
+}
+
+/// Is `url` one of the UI thumbnail URLs (Java asks the CDN for `?width=136` / `?width=276`)?
+pub fn is_ui_thumbnail(url: &str) -> bool {
+    url.contains("?width=")
+}
+
+#[cfg(test)]
+mod tile_strip_tests {
+    use super::*;
+
+    fn strip(w: u32, h: u32) -> Rgba {
+        let mut data = Vec::new();
+        for y in 0..h {
+            for _ in 0..w {
+                data.extend_from_slice(&[y as u8, 0, 0, 255]);
+            }
+        }
+        Rgba { width: w, height: h, data }
+    }
+
+    #[test]
+    fn keeps_the_first_view_of_each_frame() {
+        // 2 animation frames, each an 8-view strip of 2x2 tiles: 2x32 in all.
+        let out = crop_tile_strips(strip(2, 32), 2, 8);
+        assert_eq!((out.width, out.height), (2, 4));
+        let rows: Vec<u8> = (0..4).map(|y| out.data[y * 8]).collect();
+        assert_eq!(rows, vec![0, 1, 16, 17]);
+    }
+
+    #[test]
+    fn leaves_odd_sizes_alone() {
+        let out = crop_tile_strips(strip(4, 3), 1, 8);
+        assert_eq!(out.height, 3);
+    }
+}

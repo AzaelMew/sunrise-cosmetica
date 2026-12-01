@@ -15,6 +15,8 @@ pub struct Image {
     pub size: [i32; 2],
     /// Whole image height in pixels, the blit's `tex` axis.
     pub sheet: [i32; 2],
+    /// True animation frames stacked in `sheet`.
+    pub frames: i32,
 }
 
 /// Ask for `url` (queued on the texture workers the first time) and return it once uploaded.
@@ -34,10 +36,34 @@ pub fn image(url: &str) -> Option<Image> {
         id: entry.id.clone(),
         size: [texture.width as i32, height as i32],
         sheet: [texture.width as i32, texture.height as i32],
+        frames: frames as i32,
     })
 }
 
-/// The region that blits one frame of `image` into a whole destination.
+/// [`image`] for an animated strip of `frames` vertical frames (icons: the API's `frames`). The
+/// first request decides how the texture is split, so ask this way before anything else does.
+pub fn image_frames(url: &str, frames: u32) -> Option<Image> {
+    if !url.is_empty() {
+        let mut st = store();
+        if !st.textures.contains_key(url) {
+            st.want_texture(url, frames.max(1), false);
+        }
+    }
+    image(url)
+}
+
+/// The region that blits the current frame of `image` into a whole destination. Animated
+/// thumbnails play at Cosmetica's default 5 ticks a frame (`CosmeticaTexture` animates true
+/// animations in menus).
 pub fn region(image: &Image) -> mod_api::GuiBlitRegion {
-    mod_api::GuiBlitRegion::new([0.0, 0.0], image.size, image.sheet)
+    let frame = if image.frames > 1 {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        ((ms / 250) % image.frames as u128) as i32
+    } else {
+        0
+    };
+    mod_api::GuiBlitRegion::new([0.0, (frame * image.size[1]) as f32], image.size, image.sheet)
 }

@@ -335,7 +335,6 @@ struct ListLayout {
     count_y: f32,
     grid: [f32; 4],
     rename: [f32; 4],
-    delete: [f32; 4],
     unequip: [f32; 4],
     new: [f32; 4],
     done: [f32; 4],
@@ -349,24 +348,27 @@ fn list_layout(rect: [f32; 4]) -> ListLayout {
     let done = [cx - WIDE / 2.0, bottom - 46.0, WIDE, BTN_H];
     let new = [cx - WIDE / 2.0, bottom - 70.0, WIDE, BTN_H];
     let row_y = bottom - 94.0;
-    let row_w = 3.0 * BTN_W + 2.0 * 4.0;
+    // Java's button-wrapper row: Rename Outfit and Unequip Outfit, 100 px each (a tile's own
+    // cross deletes it).
+    let row_w = 2.0 * BTN_W + 4.0;
     let row_x = cx - row_w / 2.0;
     let rename = [row_x, row_y, BTN_W, BTN_H];
-    let delete = [row_x + BTN_W + 4.0, row_y, BTN_W, BTN_H];
-    let unequip = [row_x + 2.0 * (BTN_W + 4.0), row_y, BTN_W, BTN_H];
-    let grid_top = y + 40.0;
+    let unequip = [row_x + BTN_W + 4.0, row_y, BTN_W, BTN_H];
+    // `EntryList.Grid`: 75 % of the screen wide, centred, 60 % of it tall (at least 40 %), below
+    // the title and count.
+    let grid_top = y + 33.0;
+    let grid_w = (w * 0.75).max(TILE_W);
     let grid = [
-        x + PAD,
+        cx - grid_w / 2.0,
         grid_top,
-        (w - 2.0 * PAD).max(TILE_W),
-        (row_y - 6.0 - grid_top).max(0.0),
+        grid_w,
+        (h * 0.6).min(row_y - 4.0 - grid_top).max(0.0),
     ];
     ListLayout {
         title_y: y + 12.0,
         count_y: y + 26.0,
         grid,
         rename,
-        delete,
         unequip,
         new,
         done,
@@ -1093,28 +1095,6 @@ fn init_list(screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
         unequip_button.active(false)
     });
 
-    // Java's delete cross lives on the hovered tile; this repeats it for the same target. The
-    // button stays pressable because the hover it acts on is read when it is pressed (a tile's
-    // hover is only known while drawing, after the widgets were mounted).
-    let delete = Button::new(
-        layout.delete,
-        Text::literal("Delete Outfit..."),
-        |_button, host| {
-            let hover = {
-                let s = state();
-                s.hover
-            };
-            if let Some(target) = hover.and_then(target_at) {
-                begin_delete(host, target);
-            }
-        },
-    );
-    widgets.add_button(if signed_in {
-        delete
-    } else {
-        delete.active(false)
-    });
-
     // New Outfit: `count >= limit` disables it.
     let new = Button::new(
         layout.new,
@@ -1471,7 +1451,9 @@ fn draw_replace(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &Scre
     };
     let preview = layout.preview;
     if let Some(player) = host.local_player() {
-        let view = GuiEntityView::new(preview, 30.0, 0.0625, GuiEntityLook::At(screen.mouse));
+        // The view's rect is corners (x0, y0, x1, y1); `preview` is x/y/width/height.
+        let rect = [preview[0], preview[1], preview[0] + preview[2], preview[1] + preview[3]];
+        let view = GuiEntityView::new(rect, 30.0, 0.0625, GuiEntityLook::At(screen.mouse));
         let _ = draw.entity(&GuiEntity::existing(player.entity()), view);
     }
     draw.text(
@@ -2110,7 +2092,6 @@ mod tests {
         let layout = list_layout(rect);
         for button in [
             layout.rename,
-            layout.delete,
             layout.unequip,
             layout.new,
             layout.done,
@@ -2123,8 +2104,7 @@ mod tests {
         // The bottom 14 pixels stay free for the status line.
         assert!(layout.done[1] + layout.done[3] <= 240.0 - 14.0);
         // The three small buttons share a row without overlapping.
-        assert!(layout.rename[0] + layout.rename[2] <= layout.delete[0]);
-        assert!(layout.delete[0] + layout.delete[2] <= layout.unequip[0]);
+        assert!(layout.rename[0] + layout.rename[2] <= layout.unequip[0]);
     }
 
     #[test]

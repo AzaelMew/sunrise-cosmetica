@@ -508,6 +508,11 @@ fn run_job(api: &Api, cache: Option<&std::path::Path>, job: Job) -> JobResult {
             // Huge textures (2048 px capes, tall animation strips) are shrunk here, off the game
             // thread: the GPU's largest texture is often 16384 px and every frame is drawn small.
             let result = fetch_bytes(api, cache, &url).and_then(|b| image::decode(&b)).map(|mut d| {
+                if image::is_ui_thumbnail(&url) {
+                    // Only the first of each frame's 8 turntable views is shown; this also keeps
+                    // tall animated thumbnails (20 frames x 1088 px) under the GPU's size limit.
+                    d.image = image::crop_tile_strips(d.image, d.frames, 8);
+                }
                 d.image = image::downscale_to_width(d.image, 512, d.frames.max(1) * api_frames.max(1));
                 d
             });

@@ -143,6 +143,8 @@ struct Snapshot {
     name: String,
     /// Nametag icon thumbnail URL.
     icon: String,
+    /// Frames stacked in the icon's texture (animated icons).
+    icon_frames: u32,
     outfit_id: Option<String>,
     outfit_name: Option<String>,
     /// The outfit's cloak/elytra ids, which a row removal matches.
@@ -334,8 +336,10 @@ fn snapshot_of(user: Option<&CosmeticaUser>, local_name: &str) -> Snapshot {
         icon: user
             .icon
             .as_ref()
-            .and_then(|i| i.thumbnail.clone())
+            // The icon's own texture, as `OutfitPlayer` draws it (icons have no thumbnail).
+            .and_then(|i| i.texture.clone())
             .unwrap_or_default(),
+        icon_frames: user.icon.as_ref().map(|i| i.frames.max(1.0) as u32).unwrap_or(1),
         outfit_id: outfit.and_then(|o| o.id.clone()),
         outfit_name: outfit.and_then(|o| o.name.clone()),
         cloak_id: cloak.and_then(|c| c.id.clone()),
@@ -564,7 +568,7 @@ pub fn init_widgets(
         done,
         Text::translate("gui.done", vec![]),
         |_state, host| {
-            super::close(host);
+            super::back(host);
         },
     ));
 }
@@ -953,8 +957,7 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
     let m = screen.mouse;
     let scroll = clamp_scroll(scroll, l.list, snapshot.rows.len());
 
-    // The blurred world behind Java's Kupe screen: a light dim.
-    draw.fill(screen.rect, 0x60_00_00_00);
+    // The blurred, dimmed world behind is drawn for every Cosmetica menu by `hooks::screen_render_pre`.
 
     // Title and icon bar.
     centre_text(draw, "Cosmetica", l.title[0], l.title[1], TEXT, true);
@@ -1001,19 +1004,25 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
     let icon_w = if snapshot.icon.is_empty() { 0.0 } else { 12.0 };
     let text_x = l.preview[0] + (l.preview[2] - name_width - icon_w) / 2.0 + icon_w;
     if !snapshot.icon.is_empty() {
-        let url = format!("{}?width=136", snapshot.icon);
-        blit_thumb(draw, &url, [text_x - icon_w, l.name_y, 10.0, 10.0], TEXT);
+        // The icon texture itself, as the nametag draws it.
+        if let Some(image) = tex::image_frames(&snapshot.icon, snapshot.icon_frames) {
+            let region = tex::region(&image);
+            let id = image.id;
+            let dst = [text_x - icon_w, l.name_y, 10.0, 10.0];
+            let _ = draw.draw_gui(&mut |canvas| canvas.texture(&id, dst, region, TEXT));
+        }
     }
     draw.text(&snapshot.name, [text_x, l.name_y], TEXT, true);
 
     // The player, turned toward the cursor as `InventoryScreen` draws one.
     let box_ = l.preview;
-    draw.fill([box_[0], box_[1], box_[2], box_[3]], 0x30_00_00_00);
     let drawn = host
         .local_player()
         .map(|player| {
             let size = (box_[3] / 2.2).max(10.0);
-            let view = GuiEntityView::new(box_, size, 0.0625, GuiEntityLook::At(m));
+            // The view's rect is corners (x0, y0, x1, y1), not x/y/width/height.
+            let rect = [box_[0], box_[1], box_[0] + box_[2], box_[1] + box_[3]];
+            let view = GuiEntityView::new(rect, size, 0.0625, GuiEntityLook::At(m));
             draw.entity(&GuiEntity::existing(player.entity()), view)
                 .is_ok()
         })
@@ -1072,6 +1081,10 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
 
     // The right menu: the current outfit's cape/accessory rows, or why they are missing.
     bevel(draw, l.panel, NORMAL);
+    if signed_in {
+        // `EntryList`: a black list body inside a 1 px padding.
+        draw.fill([l.list[0] - 1.0, l.list[1] - 1.0, l.list[2] + 2.0, l.list[3] + 2.0], 0xFF_00_00_00);
+    }
     if !signed_in {
         centre_text(
             draw,
