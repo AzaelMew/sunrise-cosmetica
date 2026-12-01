@@ -81,7 +81,7 @@ fn accessory_kind_enabled(s: &store::Settings, a: &AccessoryInstance) -> bool {
     // distinguishable from the API, so use the attachment only (Java: Accessory type).
     match a.attachment {
         Attachment::Head => s.show_hats,
-        _ => s.show_shoulder_buddies && s.show_back_blings,
+        _ => s.show_body_accessories,
     }
 }
 

@@ -184,7 +184,7 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
             let name_of = |cosmetic: Option<&crate::cosmetics::ImageCosmetic>, from_meta: Option<&str>| {
                 from_meta
                     .map(str::to_owned)
-                    .or_else(|| cosmetic.map(|x| x.id.clone()))
+                    .or_else(|| cosmetic.map(|x| if x.name.is_empty() { x.id.clone() } else { x.name.clone() }))
                     .unwrap_or_else(|| "none".to_owned())
             };
             let cape = name_of(c.cloak.as_ref(), outfit_meta.as_ref().and_then(|o| o.cloak.as_ref()).and_then(|x| x.name.as_deref()));
@@ -199,7 +199,7 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
                     line(draw, &text, 0xFF_D0_D0_D0);
                 }
             }
-            let icon = c.icon.as_ref().map(|x| x.id.as_str()).unwrap_or("none");
+            let icon = c.icon.as_ref().map(|x| if x.name.is_empty() { x.id.as_str() } else { x.name.as_str() }).unwrap_or("none");
             line(draw, &format!("Icon: {icon}"), 0xFF_D0_D0_D0);
             match &c.lore {
                 Some(lore) => line(draw, &format!("Lore: {}", lore.text), 0xFF_D0_D0_D0),

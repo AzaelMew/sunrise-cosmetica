@@ -92,6 +92,8 @@ impl Attachment {
 pub struct ImageCosmetic {
     /// Cosmetic id (`AnimatedTextureCosmetic.id`, or the external cape's id).
     pub id: String,
+    /// Display name (`name` on the wire; an external cape's service name when it has none).
+    pub name: String,
     /// Absolute `https://` texture URL (PNG/WebP/GIF).
     pub texture_url: String,
     /// Vertical tile count, always `>= 1` (spec §4.2).
@@ -107,6 +109,7 @@ impl ImageCosmetic {
         let texture_url = non_empty(&cosmetic.texture)?;
         Some(Self {
             id: cosmetic.id.clone().unwrap_or_default(),
+            name: cosmetic.name.clone().unwrap_or_default(),
             texture_url,
             frames: frame_count(cosmetic.frames),
             ticks_per_frame: frame_count(cosmetic.ticks_per_frame),
@@ -119,6 +122,7 @@ impl ImageCosmetic {
         let texture_url = non_empty(&cape.texture)?;
         Some(Self {
             id: cape.id.clone().unwrap_or_default(),
+            name: cape.name.clone().or_else(|| cape.service_name.clone()).unwrap_or_default(),
             texture_url,
             frames: frame_count(cape.frames),
             ticks_per_frame: frame_count(cape.ticks_per_frame),
@@ -131,6 +135,7 @@ impl ImageCosmetic {
         let texture_url = non_empty(&icon.texture)?;
         Some(Self {
             id: icon.id.clone().unwrap_or_default(),
+            name: icon.name.clone().unwrap_or_default(),
             texture_url,
             frames: frame_count(icon.frames),
             ticks_per_frame: frame_count(icon.ticks_per_frame),

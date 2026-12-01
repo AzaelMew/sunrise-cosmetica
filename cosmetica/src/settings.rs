@@ -12,13 +12,12 @@ pub const FIELDS: &[Field] = &[
     ("capes", "Cosmetica capes and elytras", |s| &mut s.show_capes),
     ("accessories", "all accessories", |s| &mut s.show_accessories),
     ("hats", "hats", |s| &mut s.show_hats),
-    ("shoulder_buddies", "shoulder buddies", |s| &mut s.show_shoulder_buddies),
-    ("back_blings", "back blings", |s| &mut s.show_back_blings),
+    ("body_accessories", "other accessories", |s| &mut s.show_body_accessories),
     ("lore", "lore lines", |s| &mut s.show_lore),
     ("icons", "name tag icons", |s| &mut s.show_icons),
     ("prefix_suffix", "name prefixes and suffixes", |s| &mut s.show_prefix_suffix),
     ("own", "your own cosmetics", |s| &mut s.show_own),
-    ("hide_vanilla_capes", "hide capes that are not Cosmetica's", |s| &mut s.hide_vanilla_capes),
+    ("hide_vanilla_capes", "hide non-Cosmetica capes", |s| &mut s.hide_vanilla_capes),
 ];
 
 fn file(dir: &Path) -> PathBuf {
