@@ -30,6 +30,7 @@
 
 use super::account;
 use super::hooks;
+use super::preview3d;
 use super::tex::{self, Image};
 use super::{Load, Outcome, Screen, describe_error, run_job, ui};
 use crate::api::{CosmeticaUser, Icon, Lore, LoreOptions, UpdateLoreDto};
@@ -1806,7 +1807,9 @@ fn draw_preview(host: &dyn ClientHost, draw: &mut dyn DrawContext, layout: &Layo
             0.0625,
             GuiEntityLook::At(screen.mouse),
         );
-        let _ = draw.entity(&GuiEntity::existing(player.entity()), view);
+        if draw.entity(&GuiEntity::existing(player.entity()), view).is_ok() {
+            let _ = preview3d::draw(host, draw, view);
+        }
     } else {
         let line = "No player yet";
         draw.text(

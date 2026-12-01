@@ -20,6 +20,7 @@ pub mod cloud_settings;
 pub mod home;
 pub mod hooks;
 pub mod menu_end;
+pub mod preview3d;
 pub mod settings_screen;
 pub mod style;
 pub mod wardrobe;
@@ -35,6 +36,21 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// The mod id whose screen all views are drawn on (`host.mod_screen_open(MOD_ID)`).
 pub const MOD_ID: &str = "cosmetica";
+
+/// Whether a view that draws the local player's 3D preview is open. The player layer captures the
+/// copy's cosmetics only then (`crate::gui_capture`), so the vanilla inventory's player costs
+/// nothing and keeps its stock layers.
+static PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set by `screen_render_pre` (and cleared each tick).
+pub fn preview_wanted(open: bool) {
+    PREVIEW.store(open, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the layer should capture a screen's copy of the player for `preview3d`.
+pub fn preview_open() -> bool {
+    PREVIEW.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Which view of the mod screen is up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

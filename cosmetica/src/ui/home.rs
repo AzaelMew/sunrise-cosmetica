@@ -35,7 +35,7 @@
 //!   body press does nothing.
 
 use super::menu_end;
-use super::{Screen, account, describe_error, open, run_job, tex, ui};
+use super::{Screen, account, describe_error, open, preview3d, run_job, tex, ui};
 use crate::api::{
     AnimatedTextureCosmetic, CosmeticaUser, CreateOutfitAccessoryDto, CreateOutfitDto, Outfit,
     OutfitAccessory,
@@ -1097,17 +1097,23 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
 
     // The player, turned toward the cursor as `InventoryScreen` draws one.
     let box_ = l.preview;
-    let drawn = host
-        .local_player()
-        .map(|player| {
-            let size = (box_[3] / 2.2).max(10.0);
-            // The view's rect is corners (x0, y0, x1, y1), not x/y/width/height.
-            let rect = [box_[0], box_[1], box_[0] + box_[2], box_[1] + box_[3]];
-            let view = GuiEntityView::new(rect, size, 0.0625, GuiEntityLook::At(m));
-            draw.entity(&GuiEntity::existing(player.entity()), view)
-                .is_ok()
-        })
-        .unwrap_or(false);
+    let mut view = None;
+    let drawn = if let Some(player) = host.local_player() {
+        let size = (box_[3] / 2.2).max(10.0);
+        // The view's rect is corners (x0, y0, x1, y1), not x/y/width/height.
+        let rect = [box_[0], box_[1], box_[0] + box_[2], box_[1] + box_[3]];
+        let v = GuiEntityView::new(rect, size, 0.0625, GuiEntityLook::At(m));
+        let ok = draw.entity(&GuiEntity::existing(player.entity()), v).is_ok();
+        view = Some(v);
+        ok
+    } else {
+        false
+    };
+    // The engine's GUI path cannot sample our dynamic textures: they are rasterised over the
+    // player instead (`ui::preview3d`).
+    if let (true, Some(v)) = (drawn, view) {
+        let _ = preview3d::draw(host, draw, v);
+    }
     if !drawn {
         centre_text(
             draw,
