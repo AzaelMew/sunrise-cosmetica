@@ -21,7 +21,7 @@
 //! Lock order: our state is never held while `account`, `store` or `ui` is called; draw only
 //! `try_lock`s it.
 
-use super::{account, describe_error, hooks, run_job, ui, MOD_ID, Screen};
+use super::{MOD_ID, Screen, account, describe_error, hooks, run_job, ui};
 use crate::api::{
     CosmeticaUser, ExternalCapeSetting, Settings as AccountSettings, UpdateCloudSettingsDto,
     UpdateExternalCapeSettingDto,
@@ -866,16 +866,18 @@ pub fn draw(_host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenV
                 );
             }
             if let Some(toggle) = row.toggle {
-                paint_button(clipped, toggle, row.on, row.locked, inside(toggle, screen.mouse));
+                paint_button(
+                    clipped,
+                    toggle,
+                    row.on,
+                    row.locked,
+                    inside(toggle, screen.mouse),
+                );
                 centered(
                     clipped,
                     toggle,
                     if row.on { "Enabled" } else { "Disabled" },
-                    if row.on {
-                        0xFF_7C_FF_7C
-                    } else {
-                        0xFF_C8_C8_C8
-                    },
+                    if row.on { 0xFF_7C_FF_7C } else { 0xFF_C8_C8_C8 },
                 );
             }
             for (rect, glyph) in [(row.up, "^"), (row.down, "v")] {
@@ -1304,7 +1306,13 @@ mod tests {
             assert!(area[2] >= 80.0 && area[3] >= 40.0);
             // The hint line and the Done button have the space below the list.
             assert!(area[1] + area[3] <= h - 48.0 + 0.001);
-            let rows = rows(area, &[cape("mantle", true)], &CloudValues::default(), false, 0.0);
+            let rows = rows(
+                area,
+                &[cape("mantle", true)],
+                &CloudValues::default(),
+                false,
+                0.0,
+            );
             let row = &rows[1];
             let toggle = row.toggle.expect("toggle");
             let up = row.up.expect("up");

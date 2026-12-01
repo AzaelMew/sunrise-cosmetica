@@ -1064,7 +1064,9 @@ fn init_list(screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
                 let s = state();
                 s.equipped.clone()
             };
-            let Some(target) = cached.or_else(equipped_target) else { return };
+            let Some(target) = cached.or_else(equipped_target) else {
+                return;
+            };
             begin_edit(host, Step::Settings, target);
         },
     );
@@ -1196,10 +1198,14 @@ fn init_form(screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets, step: Ste
         Step::Create => tr("label.cosmetica.create", "Create"),
         _ => tr("button.cosmetica.renameOutfit", "Rename"),
     };
-    let submit = Button::new(layout.submit, submit_label, move |_button, host| match step {
-        Step::Create => submit_create(host),
-        _ => submit_rename(host),
-    });
+    let submit = Button::new(
+        layout.submit,
+        submit_label,
+        move |_button, host| match step {
+            Step::Create => submit_create(host),
+            _ => submit_rename(host),
+        },
+    );
     // The press itself re-checks the name and the unchanged rule, so a typed name needs no rebuild.
     widgets.add_button(if busy { submit.active(false) } else { submit });
 
@@ -1290,7 +1296,12 @@ fn title(draw: &mut dyn DrawContext, screen: &ScreenView<'_>, y: f32, text: &str
 
 fn centered(draw: &mut dyn DrawContext, screen: &ScreenView<'_>, text: &str, y: f32, colour: u32) {
     let [x, _, w, _] = screen.rect;
-    draw.text(text, [x + w / 2.0 - draw.text_width(text) / 2.0, y], colour, false);
+    draw.text(
+        text,
+        [x + w / 2.0 - draw.text_width(text) / 2.0, y],
+        colour,
+        false,
+    );
 }
 
 fn draw_list(draw: &mut dyn DrawContext, screen: &ScreenView<'_>) {
@@ -1392,7 +1403,12 @@ fn draw_list(draw: &mut dyn DrawContext, screen: &ScreenView<'_>) {
         let handle_h = (grid[3] * (grid[3] / content_height(grid, list.len()))).max(12.0);
         let pos = (scroll / total).clamp(0.0, 1.0);
         draw.fill(
-            [track[0], track[1] + (grid[3] - handle_h) * pos, 3.0, handle_h],
+            [
+                track[0],
+                track[1] + (grid[3] - handle_h) * pos,
+                3.0,
+                handle_h,
+            ],
             0xA0_FF_FF_FF,
         );
     }
@@ -1469,7 +1485,12 @@ fn draw_replace(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &Scre
     );
 
     let Some(list) = list else {
-        draw.text("Loading outfits...", [layout.grid[0], layout.grid[1]], 0xFF_A0_A0_A0, false);
+        draw.text(
+            "Loading outfits...",
+            [layout.grid[0], layout.grid[1]],
+            0xFF_A0_A0_A0,
+            false,
+        );
         return;
     };
     let new_first = replace_has_new(list.len(), limit);
@@ -1502,15 +1523,29 @@ fn draw_replace(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &Scre
                         32.0,
                     ];
                     blit_gui(clipped, "wardrobe_new_outfit", art, 0xFF_FF_FF_FF);
-                    clipped.text("New", [rect[0] + 2.0, rect[1] + rect[3] - 12.0], 0xFF_E0_E0_E0, false);
+                    clipped.text(
+                        "New",
+                        [rect[0] + 2.0, rect[1] + rect[3] - 12.0],
+                        0xFF_E0_E0_E0,
+                        false,
+                    );
                 }
                 Some(Some(index)) => {
                     if let Some(tile) = list.get(index) {
-                        let tint = if tile.usable { 0xFF_FF_FF_FF } else { 0x80_FF_FF_FF };
+                        let tint = if tile.usable {
+                            0xFF_FF_FF_FF
+                        } else {
+                            0x80_FF_FF_FF
+                        };
                         let art = [rect[0] + 1.0, rect[1] + 1.0, rect[2] - 2.0, rect[2] - 2.0];
                         blit_thumbnail(clipped, tile, art, tint);
                         let name = fit(&tile.name, 6);
-                        clipped.text(&name, [rect[0] + 2.0, rect[1] + rect[2]], 0xFF_E0_E0_E0, false);
+                        clipped.text(
+                            &name,
+                            [rect[0] + 2.0, rect[1] + rect[2]],
+                            0xFF_E0_E0_E0,
+                            false,
+                        );
                     }
                 }
                 None => {}
@@ -1673,7 +1708,9 @@ fn click_list(screen: &ScreenView<'_>) -> bool {
     let Some(index) = index_at(layout.grid, list.len(), scroll, screen.mouse) else {
         return false;
     };
-    let Some(tile) = list.get(index).cloned() else { return false };
+    let Some(tile) = list.get(index).cloned() else {
+        return false;
+    };
     let equipped = equipped_id();
     let is_equipped = Some(tile.id.as_str()) == equipped.as_deref();
     let rect = tile_rect(layout.grid, index, scroll);
@@ -1874,49 +1911,68 @@ fn refresh_list_widgets(host: &mut dyn ClientHost) {
 
 /// Keep the local player's previewed look equal to what the pointer is over.
 fn sync_preview() {
-    let (step, hover, source) = {
+    let (step, hover) = {
         let s = state();
-        (s.step, s.hover, s.source.clone())
+        (s.step, s.hover)
     };
-    let desired: Option<Outfit> = match step {
-        Step::List => match hover {
-            Some(index) => {
-                let u = ui();
-                match &u.outfits {
-                    Load::Ready(list) => list.get(index).cloned(),
-                    _ => None,
-                }
-            }
-            None => None,
-        },
-        Step::ReplaceSlot => source,
+    // Compare ids first: only a change pays for cloning an outfit.
+    let desired: Option<String> = match step {
+        Step::List => hover.and_then(outfit_id_at),
+        Step::ReplaceSlot => {
+            let s = state();
+            s.source.as_ref().and_then(|o| o.id.clone())
+        }
         _ => None,
     };
-    match desired {
+    let current = {
+        let s = state();
+        s.preview.clone()
+    };
+    if desired == current {
+        return;
+    }
+    let outfit = match step {
+        Step::List => desired.as_deref().and_then(outfit_by_id),
+        Step::ReplaceSlot => {
+            let s = state();
+            s.source.clone()
+        }
+        _ => None,
+    };
+    match outfit {
         Some(outfit) => {
-            let id = outfit.id.clone().unwrap_or_default();
-            let same = {
-                let s = state();
-                s.preview.as_deref() == Some(id.as_str())
-            };
-            if same {
-                return;
-            }
             store().set_preview(Some(from_outfit(&outfit)));
-            if let Some(mut s) = try_state() {
-                s.preview = Some(id);
+            {
+                let mut s = state();
+                s.preview = desired;
             }
             watch_preview();
         }
         None => {
-            let had = {
+            store().set_preview(None);
+            {
                 let mut s = state();
-                s.preview.take().is_some()
-            };
-            if had {
-                store().set_preview(None);
+                s.preview = None;
             }
         }
+    }
+}
+
+/// The id of the outfit at `index` in the UI's list, without copying the outfit.
+fn outfit_id_at(index: usize) -> Option<String> {
+    let u = try_ui()?;
+    match &u.outfits {
+        Load::Ready(list) => list.get(index).and_then(|o| o.id.clone()),
+        _ => None,
+    }
+}
+
+/// One outfit of the UI's list, by id.
+fn outfit_by_id(id: &str) -> Option<Outfit> {
+    let u = try_ui()?;
+    match &u.outfits {
+        Load::Ready(list) => list.iter().find(|o| o.id.as_deref() == Some(id)).cloned(),
+        _ => None,
     }
 }
 
