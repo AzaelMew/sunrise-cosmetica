@@ -57,3 +57,12 @@ id = "session-offer"
 target = "sunrise_client::game::client_tick_steps::Game<'_>::client_tick_steps"
 kind = "HEAD"
 helper = "src/mixins/session_offer.rs"
+
+# Java's Home screen opens vanilla Skin Customization; the API cannot open a vanilla page, so a
+# per-frame helper opens it when the menu sets a flag (`src/lib.rs` `requests`).
+[[native.mixin]]
+id = "skin-page"
+target = "sunrise_client::game::client_tick_steps::Game<'_>::client_tick_steps"
+kind = "HEAD"
+helper = "src/mixins/skin_page.rs"
+bindings = [{ name = "game", ty = "&mut Game<'_>", value = "&mut *self" }]

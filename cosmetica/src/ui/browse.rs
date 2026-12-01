@@ -1102,8 +1102,8 @@ fn equip_dto(config: &Config, outfit: Option<&Outfit>) -> Option<CreateOutfitDto
             })
         }
         Kind::Cape { cloak, elytra, .. } => Some(CreateOutfitDto {
-            cloak: (*cloak && config.mirror).then(|| config.id.clone()),
-            elytra: (*elytra && config.elytra).then(|| config.id.clone()),
+            cloak: (*cloak && config.mirror).then(|| Some(config.id.clone())),
+            elytra: (*elytra && config.elytra).then(|| Some(config.id.clone())),
             ..CreateOutfitDto::default()
         }),
         Kind::Unsupported => None,
@@ -2336,7 +2336,7 @@ mod tests {
         let entry = Entry::from_envelope(&envelope(cape_json())).expect("row");
         let config = Config::new(&entry);
         let dto = equip_dto(&config, None).expect("cape dto");
-        assert_eq!(dto.cloak, Some("Wp61C".to_owned()), "flags bit 0");
+        assert_eq!(dto.cloak, Some(Some("Wp61C".to_owned())), "flags bit 0");
         assert_eq!(dto.elytra, None, "flags bit 1 is clear");
 
         let both = envelope(json!({
@@ -2345,8 +2345,8 @@ mod tests {
         }));
         let entry = Entry::from_envelope(&both).expect("row");
         let dto = equip_dto(&Config::new(&entry), None).expect("cape dto");
-        assert_eq!(dto.cloak, Some("C2".to_owned()));
-        assert_eq!(dto.elytra, Some("C2".to_owned()));
+        assert_eq!(dto.cloak, Some(Some("C2".to_owned())));
+        assert_eq!(dto.elytra, Some(Some("C2".to_owned())));
     }
 
     #[test]

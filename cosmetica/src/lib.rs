@@ -15,6 +15,20 @@ mod render;
 pub mod session;
 mod settings;
 mod store;
+
+/// One-shot requests the game-side helpers (`src/mixins/`) pick up.
+pub mod requests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SKIN: AtomicBool = AtomicBool::new(false);
+    /// Ask the next frame to open vanilla's Skin Customization page.
+    pub fn open_skin_customization() {
+        SKIN.store(true, Ordering::Relaxed);
+    }
+    /// Taken by `mixins/skin_page.rs` once per frame.
+    pub fn take_skin_customization() -> bool {
+        SKIN.swap(false, Ordering::Relaxed)
+    }
+}
 mod ui;
 
 

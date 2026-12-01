@@ -160,6 +160,9 @@ pub struct Store {
     /// While a menu previews an outfit, the local player draws this instead of their fetched look
     /// (menus set it with [`Store::set_preview`] and must clear it when they close).
     pub preview: Option<Arc<PlayerCosmetics>>,
+    /// The Home screen's Cloak/Elytra switch (`OutfitPlayer.showingElytra`): while a menu is open
+    /// the local player is drawn wearing wings, so the outfit's elytra shows.
+    pub preview_show_elytra: bool,
     /// Cosmetica JWT after a successful login (auth/session work fills it); None = signed out.
     pub jwt: Option<String>,
     /// Remote players' worn equipment by entity id: a per-tick snapshot of
@@ -200,6 +203,7 @@ impl Store {
             bg_created: false,
             bg_rt: None,
             preview: None,
+            preview_show_elytra: false,
             jwt: None,
             remote_equipment: HashMap::new(),
         }

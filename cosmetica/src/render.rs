@@ -42,9 +42,13 @@ struct Plan {
 
 fn plan(entity_id: u32) -> Option<Plan> {
     let st = store::try_store()?;
-    let info = st.entities.get(&entity_id)?.clone();
+    let mut info = st.entities.get(&entity_id)?.clone();
     if info.local && !st.settings.show_own {
         return None;
+    }
+    if info.local && st.preview_show_elytra {
+        info.elytra = true;
+        info.chest = true;
     }
     let cosmetics = st.drawn_cosmetics(info.uuid)?;
     let s = &st.settings;

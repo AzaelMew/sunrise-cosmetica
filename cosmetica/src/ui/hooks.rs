@@ -219,6 +219,12 @@ pub fn screen_closing(event: &mut ScreenClosingEvent<'_>) {
     if event.screen.mod_screen != Some(MOD_ID) {
         return;
     }
+    {
+        // Previews belong to the menus: the in-world look returns when the screen goes away.
+        let mut st = crate::store::store();
+        st.set_preview(None);
+        st.preview_show_elytra = false;
+    }
     let mut u = ui();
     u.screen = None;
     u.snipe = None;

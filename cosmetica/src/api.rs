@@ -603,10 +603,12 @@ pub struct CreateOutfitDto {
     pub name: Option<String>,
     #[serde(rename = "public", skip_serializing_if = "Option::is_none")]
     pub public: Option<bool>,
+    /// `None` = leave unchanged; `Some(None)` = send `null` (remove it, as
+    /// `ConfirmRemoveCosmeticScreen.onConfirm`'s `setCloak(null)`); `Some(Some(id))` = set it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cloak: Option<String>,
+    pub cloak: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub elytra: Option<String>,
+    pub elytra: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accessories: Option<Vec<CreateOutfitAccessoryDto>>,
 }
@@ -1463,8 +1465,8 @@ mod tests {
         let full = CreateOutfitDto {
             name: Some("fit".into()),
             public: Some(true),
-            cloak: Some("abc".into()),
-            elytra: None,
+            cloak: Some(Some("abc".into())),
+            elytra: Some(None),
             accessories: Some(vec![CreateOutfitAccessoryDto {
                 id: "lYMvE".into(),
                 offset: [0.0, 11.5, 0.0],
@@ -1475,7 +1477,7 @@ mod tests {
         let json = serde_json::to_string(&full).expect("serialises");
         assert_eq!(
             json,
-            r#"{"name":"fit","public":true,"cloak":"abc","accessories":[{"id":"lYMvE","offset":[0.0,11.5,0.0],"mirrored":true,"flags":-1}]}"#
+            r#"{"name":"fit","public":true,"cloak":"abc","elytra":null,"accessories":[{"id":"lYMvE","offset":[0.0,11.5,0.0],"mirrored":true,"flags":-1}]}"#
         );
 
         let search = SearchCosmeticsDto {
