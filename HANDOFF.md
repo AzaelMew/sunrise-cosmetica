@@ -74,61 +74,68 @@ probe/                 first rendering probe (gitignored)
 - **Sign-in works live** (Mojang join → Cosmetica verify → JWT → live websocket "connected"); own cosmetics show.
   A live bug was fixed: `premiumRenewPlan` comes as a number.
 
-## Built, compiled, NOT yet seen in game
-The full Java menu set was ported by parallel workers and merged at `0763efe`; none has been opened in game yet:
-- **Home** (Java HomeScreen): 3D self preview, name+icon, outfit name, outfit cosmetics list with × remove (confirm),
-  `+`, top icon bar (settings / wardrobe / style), Discord + web panel (no open-URL API: copies URL to clipboard + chat).
-- **Browse** (BrowseScreen): search, filter/sort, paging, thumbnails, configure panel (offset/mirror/visibility),
-  preview on self, Equip (PATCH outfit; creates "My Outfit" if none).
-- **Wardrobe** (WardrobeScreen + create/rename/delete/replace-slot dialogs), **Style Nametag** (lore + icon pickers),
-  **External capes + cloud settings**.
-- **Outfit wheel** (grave key) and **Copy outfit** in the inspector need a signed-in run.
-- Skin Customization button → a `skin-page` mixin calls the engine's `open_options_at(false, Page::Skin)`.
-  It compiles (5 mixins patched); behaviour unverified.
+## Opened in game, signed in as Azael_Nya (screenshots in `~/.hermes/cache/scratch/cosx/`)
+All Java menus are now opened and exercised against the real API; the state below is what a
+fresh build at `297fc3b` does.
+
+- **Home**: top bar as Java (`createTopButtons`: gear, external capes, lore; Discord + reload on
+  the right), footer = Done + web panel (`MenuEndSelection`). 3D self preview, nametag icon,
+  outfit name, Cloak/Elytra switch, cape row with cloak/elytra icons, accessory rows, `+`.
+  Verified live: the row's × → "Confirm Deletion" → cape cleared on the server
+  (`cloak: null` in `PATCH /outfits/{id}` works; accessories left untouched, as Java).
+- **Browse**: search, filter/sort, 50 pages of results, thumbnails, configure panel (mirror,
+  offsets, cape Cloak/Elytra toggles now only for the cape's own flags, visibility options),
+  Equip. Verified live: equipping "Ginger Wings" (flags = elytra only) set the outfit's elytra
+  and left the cloak alone.
+- **Wardrobe**: outfit grid with Java's layout, New/Rename/Delete dialogs. Verified live:
+  created an outfit (PUT /outfits) and deleted it again through the tile cross + confirm.
+- **Outfit wheel** (grave, hold): sectors, page label, thumbnails, barrier centre. Verified live:
+  equipping from a sector changed the account's outfit, and back again.
+- **Style Nametag, Settings, External capes**: screens draw with Java's rows/description text;
+  not yet exercised end to end (lore/icon writes, cape-service toggles).
+- **Skin Customization** button: closes our screen and a `skin-page` mixin calls the engine's
+  `open_options_at(false, Page::Skin)`; compiles, not yet seen.
+- **Menus share one background blur/dim** (`hooks::screen_render_pre`), and Done/Escape walk the
+  Kupe parent chain (`ui::back`), so Wardrobe → Done → Home works.
+
+### Known gap: cosmetics on the player inside a menu
+The engine's GUI entity path (`gui_entity.rs`, `HudBatch`) draws every vertex with GUI-atlas UVs,
+so a mod's dynamic textures come out as garbage there (menu pixels on a cape). Until the preview
+overlay lands, a screen's copy of a player gets the stock cape/wings only (`render.rs` early
+return) and the menus' previews show no Cosmetica items. In-world rendering is unaffected.
 
 ## In flight at handoff
-- A worker (deleg_87ce9872) is fixing `cosmetica/src/ui/home.rs` in worktree `../sunrise-cosmetica-home`
-  (branch `menu-home`) to match the owner's Java screenshot
-  (`~/.hermes/cache/documents/native-inputs/2687ea58…/dashboard_20261201_072413_7be6e3e3_image_438b88.png`):
-  - Cloak/Elytra slide toggle (sets `store().preview_show_elytra`), not slot boxes.
-  - The cape row goes in the list with cloak/elytra icons; × removes it via `cloak/elytra = Some(None)`.
-  - "Change Outfit" opens the Wardrobe. The second button is vanilla "Skin Customization".
-  - `+` calls `browse::open_for`.
-  
-  When it reports: merge `menu-home` into master, test, commit.
-- Other worktrees (`-browse`, `-wardrobe`, `-style`) are merged; remove them with `git worktree remove` (→ Trash)
-  when done.
+- A worker (`gui-preview` worktree, branch of that name, deleg_95010869) software-renders the
+  cosmetics over the GUI preview: capture the layer quads, project with the engine's GUI matrix,
+  CPU rasterise with the body as depth-only occluders, upload one dynamic texture, blit it over
+  the preview. When it reports: merge, rebuild, and check Home/Browse/Wardrobe/Style previews.
+- Merged already: Settings/capes screens, Home bars, wheel centre (`b12c719`, `77511e6`).
 
 ## Next steps
-1. Merge the home fix, then `tools/rebuild.sh` and open every menu signed in (`run-test.sh`, Right Shift).
-   Compare against the Java screenshot. The owner judges visuals, so send screenshots.
-2. Exercise the account actions live on Azael_Nya:
-   - remove/add a cosmetic, equip/unequip an outfit
-   - create/rename/delete an outfit
-   - set lore and icon, toggle cape services
-   - the outfit wheel, and copy-outfit from the inspector
-   
-   **Restore the account afterwards.** The baseline is `~/.hermes/cache/scratch/cosx/self_user.BASELINE.json`: outfit
-   "?at" `11bb92d9-…` (copied from MarlBerry), cloak+elytra "shoji" `rRXjp`, accessories Gray Cat Tail `1NJPH` and
-   Xiekaii Fenrir ears `m56Y4` (offset 0,7.5,-1.5), icon Classic Halo `Fm6z7`, no lore, cloud settings at defaults
-   (Mantle, SkinMC enabled).
-3. Verify `cloak: null` in PATCH actually removes a cape on the live API (Java sends `setCloak(null)`).
-4. Known gaps to tell the owner:
-   - tall hats can overlap the vanilla name (no way to move the name up)
-   - no tab-list icons, upside-down or armour-stand outfits (no engine hooks)
-   - no drag-rotate of the preview
-   - "open website" copies the link instead of opening it
-   - no Russian strings (the Java mod has none either); vanilla keys localise
-5. Ask before installing into the owner's own `sunrise` profile (shared game dir
-   `~/.local/share/sunrise/game/sunrise-native-mods/` + `mod.cosmetica:true` in `sunrise-mods.txt`, then
-   `sunrise-launcher native-build --trust-native-code`). Never restart the owner's running client.
-6. Cleanup when finished:
-   - kill the test processes by PID: Xvnc :23/:24, the offline server, test clients
-   - move old `native-ba1f24e-*` builds to the Trash, keeping the owner's current one and any profile's selected one
-   - the Cosmetica Test profile: ask the owner first
-   
-   Earlier I trashed a build that a launcher run record still referenced and had to restore it (`gio trash --restore`).
-   Check `launcher/logs/launcher.log` before trashing builds.
+1. Merge `gui-preview`, then re-check every preview signed in and compare with the Java screenshots.
+2. Exercise the rest live on Azael_Nya: Style lore + icon write, cape-service toggles, rename an
+   outfit, copy-outfit from the sniper, the accessory options editor (not ported yet).
+   **Restore the account afterwards** — see the baseline below.
+3. Remaining Java-screen gaps: accessory options editor from a Home row (Java's
+   `AccessoryOptions`), ReplaceOutfitSlot reaching the sniper, drag-reorder of cape services.
+4. Ask before installing into the owner's own `sunrise` profile (shared game dir
+   `~/.local/share/sunrise/game/sunrise-native-mods/` + `mod.cosmetica:true` in `sunrise-mods.txt`,
+   then `sunrise-launcher native-build --trust-native-code`). Never restart his running client.
+   His game is on the 06:13 build until then, which predates the 0.9375 scale fix (that is why his
+   cat ears sat too high/wide) and the glide fix.
+5. Cleanup when finished: kill the test processes by PID (Xvnc :23/:24, the offline server, test
+   clients); trash old `native-ba1f24e-*` builds but check `launcher/logs/launcher.log` first (a
+   trashed build a run record still references makes `play` fail; `gio trash --restore` fixes it);
+   ask before touching the Cosmetica Test profile.
+
+### Account baseline (self_user.NOW.json in the scratch dir)
+Azael_Nya: outfit **"My first outfit"** `84b78e42-57fb-432d-998d-f39c9a40191b` (public), cloak +
+elytra **Bombies Pink Cat** `nMlOu`, accessories **Black-footed Cat Tail** `5HTTl` (offset 0,6,2)
+and **Black Cat hears** `4lFsn` (offset 0,8,0), second outfit "?at" `11bb92d9-…`. Icon Classic
+Halo, no lore. Restore with
+`PATCH https://api.cloaks.gg/outfits/<id> {"cloak":"nMlOu","elytra":"nMlOu"}` plus the accessory
+list when a test changed it; `ctl` clicks land on GUI pixels × 2 (the window is 640x360 GUI,
+1280x720 px) and `tools/xclick.sh X Y` clicks a window pixel.
 
 ## Running right now (scratch, mine)
 - Xvnc `:23` and `:24`.
