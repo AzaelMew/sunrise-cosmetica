@@ -112,6 +112,8 @@ return) and the menus' previews show no Cosmetica items. In-world rendering is u
 - Merged already: Settings/capes screens, Home bars, wheel centre (`b12c719`, `77511e6`).
 
 ## Next steps
+0. `ISSUES.md` holds the two open bugs the owner wants tracked: cosmetics missing on the menus'
+   3D preview, and the preview should turn by dragging (not follow the mouse).
 1. Merge `gui-preview`, then re-check every preview signed in and compare with the Java screenshots.
 2. Exercise the rest live on Azael_Nya: Style lore + icon write, cape-service toggles, rename an
    outfit, copy-outfit from the sniper, the accessory options editor (not ported yet).
