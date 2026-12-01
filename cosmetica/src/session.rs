@@ -577,8 +577,13 @@ fn drain_live() -> Vec<LiveEvent> {
 mod tests {
     use super::*;
 
+    /// `offer` keeps one process-wide session: serialise the tests that use it.
+    static OFFER_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn offer_reports_only_changes() {
+        let _serial = OFFER_TESTS.lock().unwrap_or_else(|p| p.into_inner());
+        offer(0xdead, "reset", "reset");
         assert!(offer(1, "Notch", "token-a"));
         assert!(!offer(1, "Notch", "token-a"));
         assert!(!offer(1, "Notch", "token-a"));
@@ -593,6 +598,7 @@ mod tests {
 
     #[test]
     fn game_session_is_returned_verbatim() {
+        let _serial = OFFER_TESTS.lock().unwrap_or_else(|p| p.into_inner());
         assert!(offer(42, "Player", "secret-token"));
         let (uuid, name, token) = game_session().expect("session");
         assert_eq!(uuid, 42);
