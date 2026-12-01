@@ -21,6 +21,7 @@ pub mod home;
 pub mod hooks;
 pub mod menu_end;
 pub mod preview3d;
+pub mod rotate;
 pub mod settings_screen;
 pub mod style;
 pub mod wardrobe;

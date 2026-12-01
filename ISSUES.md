@@ -34,9 +34,12 @@ with the body, matching the in-world look; the vanilla inventory's player shows 
 
 ---
 
-## 2. Preview rotation: drag to turn the body, don't follow the mouse  — OPEN
+## 2. Preview rotation: drag to turn the body, don't follow the mouse  — IMPLEMENTED
 
-**Status:** not started.
+**Status:** implemented on branch `issues` (`cosmetica/src/ui/rotate.rs`, wired through all four
+previews and the `screen_mouse_moved_pre` / `screen_mouse_button_released_pre` hooks); unit tested,
+`tools/smod.sh check` clean. Not yet checked in game — see the verification steps in
+`~/.local/state/cosmetica-issues/issue2-research.md` §5.5.
 
 **What you see:** the menu preview always turns to follow the cursor and can only be seen from the
 front, so you can't inspect the back of a cape, the tail, or the back of a hat.
@@ -48,14 +51,14 @@ front, so you can't inspect the back of a cape, the tail, or the back of a hat.
 - `mouseReleased` / `unmount`: stop dragging. The view then keeps the yaw you left it at; it does
   not snap back and does not follow the cursor when not dragging.
 
-**Where to change:** the four previews pass `GuiEntityLook::At(cursor)` to
-`DrawContext::entity` (`cosmetica/src/ui/home.rs`, `browse.rs`, `wardrobe.rs`, `style.rs`).
-`GuiEntityLook::Turned { yaw, pitch }` already gives an arbitrary turn — feed it a dragged yaw
-(and keep `At` only as a fallback when the preview is untouched, if that ever looks better).
-Mouse press/release/drag callbacks reach views through the screen hooks (`screen_mouse_clicked_pre`
-and friends in `cosmetica/src/ui/hooks.rs`); the drag itself needs a hook that fires on pointer
-motion while a button is held (`screen_mouse_moved_pre` / `screen_mouse_dragged_pre` — check which
-the engine dispatches for mod screens before wiring it).
+**Where to change (done):** the four previews passed `GuiEntityLook::At(cursor)` to
+`DrawContext::entity` (`cosmetica/src/ui/home.rs`, `browse.rs`, `wardrobe.rs`, `style.rs`); they now
+pass `GuiEntityLook::Turned { yaw, pitch: 0.0 }` from a per-view `ui::rotate::PreviewRotation`
+(no `At` fallback: leaving the pointer alone must not turn the player). The press is taken by each
+view's `click` (inside the same rect the entity is drawn in, so the widgets under it stay inert);
+`screen_mouse_moved_pre` carries the drag (it fires for every pointer move, button or not — the drag
+hook only adds a second event for the same move) and `screen_mouse_button_released_pre` ends it.
+Neither is ever cancelled; only the press is.
 
 **Fixed means:** press and drag inside a preview turns the player through all sides, releasing
 leaves it there, and the cursor no longer turns it on its own in Home/Browse/Wardrobe/Style.

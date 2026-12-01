@@ -182,6 +182,47 @@ pub fn screen_mouse_button_pressed_pre(
     Flow::Continue
 }
 
+/// `screen_mouse_moved_pre`: pointer motion over our screen, which continues a preview drag
+/// (Java `RotatableGUIPlayer.mouseMoved`). It fires for every move, button or not, so a view's own
+/// rotation decides whether anything happens. Never cancelled: the screen's hover and drag
+/// handling still has to run.
+pub fn screen_mouse_moved_pre(_host: &dyn ClientHost, event: &mut ScreenMouseMovedPreEvent<'_>) -> Flow {
+    if event.screen.mod_screen != Some(MOD_ID) {
+        return Flow::Continue;
+    }
+    let view = ui().screen;
+    let mouse = event.screen.mouse;
+    match view {
+        Some(Screen::Home) => super::home::rotate_moved(mouse),
+        Some(Screen::Browse) => super::browse::rotate_moved(mouse),
+        Some(Screen::Wardrobe) => super::wardrobe::rotate_moved(mouse),
+        Some(Screen::StyleNametag) => super::style::rotate_moved(mouse),
+        _ => {}
+    }
+    Flow::Continue
+}
+
+/// `screen_mouse_button_released_pre`: the release ends a preview drag (Java `mouseReleased`); the
+/// preview keeps the yaw it was left at. Never cancelled: a release the screen took ends the drag
+/// or scroll it began.
+pub fn screen_mouse_button_released_pre(
+    _host: &dyn ClientHost,
+    event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
+) -> Flow {
+    if event.screen.mod_screen != Some(MOD_ID) {
+        return Flow::Continue;
+    }
+    let view = ui().screen;
+    match view {
+        Some(Screen::Home) => super::home::rotate_release(),
+        Some(Screen::Browse) => super::browse::rotate_release(),
+        Some(Screen::Wardrobe) => super::wardrobe::rotate_release(),
+        Some(Screen::StyleNametag) => super::style::rotate_release(),
+        _ => {}
+    }
+    Flow::Continue
+}
+
 /// `screen_key_pressed_pre`: keys for the views that take them (search fields, Escape-back).
 pub fn screen_key_pressed_pre(host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
     if event.screen.mod_screen != Some(MOD_ID) {
@@ -257,6 +298,16 @@ pub fn screen_closing(event: &mut ScreenClosingEvent<'_>) {
         let mut st = crate::store::store();
         st.set_preview(None);
         st.preview_show_elytra = false;
+    }
+    // A drag does not outlive its screen: Java's `RotatableGUIPlayer.unmount` ends it (the yaw
+    // itself comes back to the initial one when the view opens again).
+    let view = ui().screen;
+    match view {
+        Some(Screen::Home) => super::home::rotate_release(),
+        Some(Screen::Browse) => super::browse::rotate_release(),
+        Some(Screen::Wardrobe) => super::wardrobe::rotate_release(),
+        Some(Screen::StyleNametag) => super::style::rotate_release(),
+        _ => {}
     }
     let mut u = ui();
     if u.switching {

@@ -401,6 +401,18 @@ impl Hooks for Mod {
         ui::hooks::screen_mouse_button_pressed_pre(host, event)
     }
 
+    fn screen_mouse_button_released_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
+    ) -> Flow {
+        ui::hooks::screen_mouse_button_released_pre(host, event)
+    }
+
+    fn screen_mouse_moved_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseMovedPreEvent<'_>) -> Flow {
+        ui::hooks::screen_mouse_moved_pre(host, event)
+    }
+
     fn screen_key_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
         ui::hooks::screen_key_pressed_pre(host, event)
     }

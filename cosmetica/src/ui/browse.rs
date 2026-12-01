@@ -32,6 +32,7 @@ use crate::store::store;
 use crate::ui::account;
 use crate::ui::hooks;
 use crate::ui::preview3d;
+use crate::ui::rotate::PreviewRotation;
 use crate::ui::tex;
 use crate::ui::{Load, Screen, describe_error, open, run_job, try_ui, ui};
 use mod_api::client::widgets::{ScreenWidget, ScreenWidgets, TextField};
@@ -46,6 +47,10 @@ const QUERY_DEBOUNCE: u64 = 12;
 const PAGE_DEBOUNCE: u64 = 8;
 /// Java `dto.setPageSize(BigDecimal.valueOf(20L))` (`BrowseScreen.java:353`).
 const PAGE_SIZE: i32 = 20;
+
+/// The yaw a cape preview starts at, so its back shows (Java `BrowseScreen.java:173`
+/// `outfitPlayer.setYaw(220.0f)` once the cape cosmetic loads).
+const CAPE_PREVIEW_YAW: f32 = 220.0;
 
 /// `GuiUtils.NORMAL_COLOUR`: a list row and the configure panel's background.
 const NORMAL_COLOUR: u32 = 0xFF_85_85_85;
@@ -460,6 +465,8 @@ struct State {
     session: u64,
     /// Whether `store().preview` currently holds this view's preview (so the view may clear it).
     preview_owned: bool,
+    /// The preview player's turn (Java's `RotatableGUIPlayer`): drag to see the back.
+    rot: PreviewRotation,
 }
 
 impl Default for State {
@@ -485,6 +492,7 @@ impl Default for State {
             accessory_limit: None,
             session: 0,
             preview_owned: false,
+            rot: PreviewRotation::new(0.0),
         }
     }
 }
@@ -508,6 +516,13 @@ fn try_state() -> Option<MutexGuard<'static, State>> {
         Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
         Err(std::sync::TryLockError::WouldBlock) => None,
     }
+}
+
+/// A selection change restarts the preview's turn: Java builds a fresh `RotatableGUIPlayer` per
+/// cosmetic and only a cape starts turned away, so its back shows (`BrowseScreen.java:173`).
+fn restart_rotation(s: &mut State) {
+    let cape = s.config.as_ref().is_some_and(|c| matches!(c.kind, Kind::Cape { .. }));
+    s.rot.restart_at(if cape { CAPE_PREVIEW_YAW } else { 0.0 });
 }
 
 // --------------------------------------------------------------------------- layout
@@ -574,6 +589,13 @@ fn layout(rect: [f32; 4]) -> Layout {
         back: [x + 12.0, y + h - 24.0, 100.0, 20.0],
         signin: [x + 116.0, y + h - 24.0, 180.0, 20.0],
     }
+}
+
+/// The player preview's box as `GuiEntityView` takes it (corners `x0, y0, x1, y1`): the drawn panel
+/// inset from its padding and caption. The rotation's press test uses the same rectangle.
+fn preview_frame(rect: [f32; 4]) -> [f32; 4] {
+    let [px, py, pw, ph] = layout(rect).preview;
+    [px + 8.0, py + 6.0, px + pw - 8.0, py + ph - 24.0]
 }
 
 /// The configure panel's rows (`BrowseScreen.ConfigureCosmetic`), laid out top-down inside the
@@ -723,6 +745,7 @@ pub fn on_open(host: &mut dyn ClientHost) {
         s.config = None;
         s.preview_owned = false;
         s.results = Load::Loading;
+        restart_rotation(&mut s);
     }
     // Whatever was previewed before we opened is not ours to keep.
     store().set_preview(None);
@@ -814,6 +837,7 @@ fn search_now() {
         s.selected = None;
         s.config = None;
         s.scroll = 0;
+        restart_rotation(&mut s);
     }
     clear_preview();
     let dto = search_dto(&query, sort, &filters, page);
@@ -1178,6 +1202,7 @@ fn equip(host: &mut dyn ClientHost) {
                     if let Some(mut s) = try_state() {
                         s.config = None;
                         s.selected = None;
+                        restart_rotation(&mut s);
                     }
                     clear_preview();
                     account::changed();
@@ -1355,6 +1380,7 @@ impl ScreenWidget for PanelButton {
                 if let Some(mut s) = try_state() {
                     s.config = None;
                     s.selected = None;
+                    restart_rotation(&mut s);
                 }
                 clear_preview();
             }
@@ -1691,7 +1717,7 @@ fn draw_menu(
 pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenView<'_>) {
     let layout = layout(screen.rect);
     // Snapshot this view's state, then release it before touching the store or the UI status.
-    let (sort, filters, menu, results, scroll, selected, config, page, page_cap) = {
+    let (sort, filters, menu, results, scroll, selected, config, page, page_cap, rot) = {
         let Some(s) = try_state() else { return };
         (
             s.sort,
@@ -1704,6 +1730,7 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
             // Java's page turner reads `page.acquireInstant`, i.e. the draft page.
             s.page_draft,
             s.page_cap,
+            s.rot,
         )
     };
     let signed_in = account::signed_in();
@@ -1716,16 +1743,10 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
     // ---- the 3D player preview (Java `OutfitPlayer`)
     let [px, py, pw, ph] = layout.preview;
     draw.fill([px, py, pw, ph], 0x60_00_00_00);
-    // A cape turns the player around so the cape shows (Java `RotatableGUIPlayer.setYaw(220)`).
-    let turned = config.as_ref().is_some_and(|c| matches!(c.kind, Kind::Cape { .. }));
+    // Java's `RotatableGUIPlayer`: the player turns only when dragged, and stays where it was
+    // left. A cape starts turned away so its back shows (`setYaw(220)`, see `restart_rotation`).
     let size = (pw.min(ph) * 0.42).max(24.0);
-    let frame = [px + 8.0, py + 6.0, px + pw - 8.0, py + ph - 24.0];
-    let look = if turned {
-        GuiEntityLook::Turned { yaw: 220.0, pitch: 0.0 }
-    } else {
-        GuiEntityLook::At(screen.mouse)
-    };
-    let view = GuiEntityView::new(frame, size, 0.0625, look);
+    let view = GuiEntityView::new(preview_frame(screen.rect), size, 0.0625, rot.look());
     let drawn = host
         .local_player()
         .map(|player| draw.entity(&GuiEntity::existing(player.entity()), view));
@@ -1938,6 +1959,13 @@ pub fn click(_host: &dyn ClientHost, screen: &ScreenView<'_>, button: i32) -> bo
         return true;
     }
 
+    // The preview turns when dragged (Java's `RotatableGUIPlayer`): take the press here so the
+    // controls under the preview never see it; `screen_mouse_moved_pre` continues the turn. It
+    // works with the configure panel open, as Java's player stays beside it.
+    if state().rot.press(preview_frame(screen.rect), mouse, button) {
+        return true;
+    }
+
     // The header's two icon buttons (`IconButton` on `textures/button/{filter,sort}.png`): they work
     // in the configure panel too, as Java's z-indexed header stays on top.
     if inside(layout.filter, mouse) {
@@ -1998,8 +2026,25 @@ fn select(index: usize, entry: &Entry) {
         s.selected = Some(index);
         s.config = Some(Config::new(entry));
         s.menu = Menu::None;
+        restart_rotation(&mut s);
     }
     sync_preview();
+}
+
+/// `screen_mouse_moved_pre`: continue a preview drag (Java `RotatableGUIPlayer.mouseMoved`): while
+/// the button is held the yaw follows the pointer's x, 1° per GUI pixel; a bare hover does nothing.
+pub fn rotate_moved(mouse: [f32; 2]) {
+    if let Some(mut s) = try_state() {
+        s.rot.moved(mouse);
+    }
+}
+
+/// `screen_mouse_button_released_pre`: the drag ends and the preview keeps the yaw it was left at
+/// (Java `mouseReleased`): no snap-back, and later pointer motion no longer turns it.
+pub fn rotate_release() {
+    if let Some(mut s) = try_state() {
+        s.rot.release();
+    }
 }
 
 /// `screen_mouse_scrolled_pre`: scroll the result list.
@@ -2236,6 +2281,25 @@ mod tests {
         let small = super::layout([0.0, 0.0, 320.0, 240.0]);
         assert!(small.column[2] > 0.0 && small.area[3] > 0.0);
         assert!(small.preview[2] > 0.0);
+    }
+
+    #[test]
+    fn the_preview_frame_is_the_drag_surface() {
+        for rect in [[0.0, 0.0, 480.0, 270.0], [0.0, 0.0, 1280.0, 720.0]] {
+            let panel = layout(rect).preview;
+            let frame = preview_frame(rect);
+            assert!(frame[2] > frame[0] && frame[3] > frame[1], "non-empty at {rect:?}");
+            // Inside the drawn panel, clear of the browse column on its right.
+            assert!(frame[0] >= panel[0] && frame[1] >= panel[1]);
+            assert!(frame[2] <= panel[0] + panel[2] && frame[3] <= panel[1] + panel[3]);
+            assert!(frame[2] <= layout(rect).column[0]);
+            // A press in its middle takes the press; one on the results column does not.
+            let middle = [(frame[0] + frame[2]) / 2.0, (frame[1] + frame[3]) / 2.0];
+            let mut rot = PreviewRotation::new(CAPE_PREVIEW_YAW);
+            assert!(rot.press(frame, middle, 0));
+            let mut off = PreviewRotation::new(0.0);
+            assert!(!off.press(frame, [layout(rect).column[0] + 2.0, middle[1]], 0));
+        }
     }
 
     #[test]

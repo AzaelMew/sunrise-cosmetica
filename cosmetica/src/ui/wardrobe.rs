@@ -32,6 +32,7 @@
 //! callbacks only ever `try_lock` it.
 
 use super::tex::{self, Image};
+use super::rotate::PreviewRotation;
 use super::{Load, MOD_ID, Screen, account, describe_error, hooks, preview3d, run_job, try_ui, ui};
 use crate::api::{CreateOutfitDto, Outfit};
 use crate::cosmetics::from_outfit;
@@ -140,6 +141,8 @@ struct State {
     equipped: Option<Target>,
     /// Last failure of this view.
     error: Option<String>,
+    /// The ReplaceSlot preview player's turn (Java's `RotatableGUIPlayer`): drag to see the back.
+    rot: PreviewRotation,
 }
 
 impl Default for State {
@@ -167,6 +170,7 @@ impl Default for State {
             count: 0,
             equipped: None,
             error: None,
+            rot: PreviewRotation::new(0.0),
         }
     }
 }
@@ -405,6 +409,13 @@ fn replace_layout(rect: [f32; 4]) -> ReplaceLayout {
         confirm: [cx - 102.0, bar_y, 100.0, BTN_H],
         cancel: [cx + 2.0, bar_y, 100.0, BTN_H],
     }
+}
+
+/// The ReplaceSlot preview's box as `GuiEntityView` takes it (corners `x0, y0, x1, y1`); the
+/// rotation's press test uses the same rectangle.
+fn preview_rect(rect: [f32; 4]) -> [f32; 4] {
+    let [x, y, w, h] = replace_layout(rect).preview;
+    [x, y, x + w, y + h]
 }
 
 /// The centred form controls of Create / Settings / ConfirmDelete.
@@ -916,6 +927,7 @@ fn back_to_list(host: &mut dyn ClientHost) {
         s.name.clear();
         s.busy = false;
         s.scroll = 0.0;
+        s.rot.reset();
     }
     remount(host);
 }
@@ -1001,6 +1013,8 @@ pub fn on_open(host: &mut dyn ClientHost) {
         if resume {
             s.error = None;
             s.busy = false;
+            // A close in the middle of a drag must not leave the preview turning on a hover.
+            s.rot.release();
         } else {
             *s = State::default();
         }
@@ -1450,10 +1464,14 @@ fn draw_replace(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &Scre
             .unwrap_or_else(|| "(No name)".to_owned())
     };
     let preview = layout.preview;
+    let rot = {
+        // The drag reads the pointer through the move hook, so only the view's own state is needed.
+        let s = state();
+        s.rot
+    };
     if let Some(player) = host.local_player() {
-        // The view's rect is corners (x0, y0, x1, y1); `preview` is x/y/width/height.
-        let rect = [preview[0], preview[1], preview[0] + preview[2], preview[1] + preview[3]];
-        let view = GuiEntityView::new(rect, 30.0, 0.0625, GuiEntityLook::At(screen.mouse));
+        // Java's `RotatableGUIPlayer`: the player turns only when dragged, 1° per GUI pixel.
+        let view = GuiEntityView::new(preview_rect(screen.rect), 30.0, 0.0625, rot.look());
         if draw.entity(&GuiEntity::existing(player.entity()), view).is_ok() {
             let _ = preview3d::draw(host, draw, view);
         }
@@ -1724,6 +1742,11 @@ fn click_list(screen: &ScreenView<'_>) -> bool {
 }
 
 fn click_replace(screen: &ScreenView<'_>) -> bool {
+    // The preview turns when dragged (Java's `RotatableGUIPlayer`): take the press so the grid
+    // under the preview never sees it; `screen_mouse_moved_pre` continues the turn.
+    if state().rot.press(preview_rect(screen.rect), screen.mouse, 0) {
+        return true;
+    }
     let Some(list) = outfits() else { return false };
     let layout = replace_layout(screen.rect);
     let (limit, scroll) = {
@@ -1751,6 +1774,23 @@ fn click_replace(screen: &ScreenView<'_>) -> bool {
         s.error = None;
     }
     true
+}
+
+/// `screen_mouse_moved_pre`: continue the ReplaceSlot preview's drag (Java `RotatableGUIPlayer`),
+/// 1° per GUI pixel; a bare hover does nothing.
+pub fn rotate_moved(mouse: [f32; 2]) {
+    if let Some(mut s) = try_state() {
+        if s.step == Step::ReplaceSlot {
+            s.rot.moved(mouse);
+        }
+    }
+}
+
+/// `screen_mouse_button_released_pre`: the drag ends and the preview keeps the yaw it was left at.
+pub fn rotate_release() {
+    if let Some(mut s) = try_state() {
+        s.rot.release();
+    }
 }
 
 fn inside(rect: [f32; 4], point: [f32; 2]) -> bool {
@@ -2154,6 +2194,25 @@ mod tests {
             assert!(form.field[0] >= 0.0 && form.field[0] + form.field[2] <= w);
             assert!(form.submit[1] > form.field[1]);
             assert!(form.submit[1] + form.submit[3] <= h);
+        }
+    }
+
+    #[test]
+    fn the_replace_preview_box_is_the_drag_surface() {
+        for rect in [[0.0, 0.0, 480.0, 270.0], [0.0, 0.0, 1280.0, 720.0]] {
+            let layout = replace_layout(rect);
+            let corners = preview_rect(rect);
+            assert!(corners[2] > corners[0] && corners[3] > corners[1], "non-empty at {rect:?}");
+            // Inside the drawn preview column, clear of the outfit grid on its right.
+            assert!(corners[0] >= layout.preview[0] && corners[1] >= layout.preview[1]);
+            assert!(corners[2] <= layout.grid[0]);
+            assert!(corners[3] <= layout.preview[1] + layout.preview[3]);
+            // A press in its middle turns the player; one on the grid does not.
+            let middle = [(corners[0] + corners[2]) / 2.0, (corners[1] + corners[3]) / 2.0];
+            let mut rot = PreviewRotation::new(0.0);
+            assert!(rot.press(corners, middle, 0));
+            let mut off = PreviewRotation::new(0.0);
+            assert!(!off.press(corners, [layout.grid[0] + 2.0, middle[1]], 0));
         }
     }
 

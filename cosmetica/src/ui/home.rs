@@ -26,15 +26,16 @@
 //! icon; the web panel used to live in the top bar, Java always had it here.
 //!
 //! Deliberate differences, all caused by the host API:
-//! * The preview turns to follow the cursor (`GuiEntityLook::At`), the wheel's own fallback: the mod
-//!   screen's dispatch (`ui/hooks.rs`) delivers no mouse-drag callback, so the Java drag-to-rotate
-//!   (`RotatableGUIPlayer`) has no entry point here.
+//! * The preview turns only when dragged (`ui::rotate`, Java's `RotatableGUIPlayer`): a left press
+//!   inside it starts the turn, 1° per GUI pixel, and the yaw stays where it was released. A bare
+//!   hover does not turn the player.
 //! * No "open URL", so the Discord invite and the web panel copy their link to the clipboard and
 //!   post it in chat (Java opens a browser).
 //! * Java's per-accessory options editor (offset, mirrored, hide flags) is not ported yet; a row's
 //!   body press does nothing.
 
 use super::menu_end;
+use super::rotate::PreviewRotation;
 use super::{Screen, account, describe_error, open, preview3d, run_job, tex, ui};
 use crate::api::{
     AnimatedTextureCosmetic, CosmeticaUser, CreateOutfitAccessoryDto, CreateOutfitDto, Outfit,
@@ -201,6 +202,8 @@ struct Home {
     /// Row index the removal dialog asks about.
     confirm: Option<usize>,
     pending: Vec<Action>,
+    /// The player preview's turn (Java's `RotatableGUIPlayer`): drag to see the back.
+    rot: PreviewRotation,
 }
 
 impl Default for Home {
@@ -214,6 +217,7 @@ impl Default for Home {
             scroll: 0.0,
             confirm: None,
             pending: Vec::new(),
+            rot: PreviewRotation::new(0.0),
         }
     }
 }
@@ -531,6 +535,19 @@ fn layout(rect: [f32; 4]) -> Layout {
     }
 }
 
+/// The player preview's box as `GuiEntityView` takes it: corners `x0, y0, x1, y1`, not
+/// x/y/width/height. The rotation's press test uses the same rectangle.
+fn preview_rect(rect: [f32; 4]) -> [f32; 4] {
+    let [x, y, w, h] = layout(rect).preview;
+    [x, y, x + w, y + h]
+}
+
+/// The preview entity view for `look`, sized to the box (Java's `OutfitPlayer` scale).
+fn preview_view(rect: [f32; 4], look: GuiEntityLook) -> GuiEntityView {
+    let size = (layout(rect).preview[3] / 2.2).max(10.0);
+    GuiEntityView::new(preview_rect(rect), size, 0.0625, look)
+}
+
 fn contains(rect: [f32; 4], point: [f32; 2]) -> bool {
     point[0] >= rect[0]
         && point[0] < rect[0] + rect[2]
@@ -582,6 +599,8 @@ pub fn on_open(_host: &mut dyn ClientHost) {
         st.confirm = None;
         st.scroll = 0.0;
         st.pending.clear();
+        // Java builds a fresh `RotatableGUIPlayer` per screen, facing the viewer.
+        st.rot.reset();
         // Rebuild the snapshot on the next tick, even if the account has not changed.
         st.generation = u64::MAX;
     }
@@ -779,6 +798,12 @@ pub fn click(_host: &dyn ClientHost, screen: &ScreenView<'_>, button: i32) -> bo
         return true;
     }
 
+    // The preview turns when dragged (Java's `RotatableGUIPlayer`): take the press here so the
+    // controls under the preview never see it; `screen_mouse_moved_pre` continues the turn.
+    if state().rot.press(preview_rect(screen.rect), m, button) {
+        return true;
+    }
+
     if contains(l.gear, m) {
         state().pending.push(Action::Settings);
         return true;
@@ -835,6 +860,22 @@ pub fn click(_host: &dyn ClientHost, screen: &ScreenView<'_>, button: i32) -> bo
         }
     }
     false
+}
+
+/// `screen_mouse_moved_pre`: continue a preview drag (Java `RotatableGUIPlayer.mouseMoved`): while
+/// the button is held the yaw follows the pointer's x, 1° per GUI pixel; a bare hover does nothing.
+pub fn rotate_moved(mouse: [f32; 2]) {
+    if let Some(mut st) = try_state() {
+        st.rot.moved(mouse);
+    }
+}
+
+/// `screen_mouse_button_released_pre`: the drag ends and the preview keeps the yaw it was left at
+/// (Java `mouseReleased`): no snap-back, and later pointer motion no longer turns it.
+pub fn rotate_release() {
+    if let Some(mut st) = try_state() {
+        st.rot.release();
+    }
 }
 
 pub fn scroll(screen: &ScreenView<'_>, delta: f64) -> bool {
@@ -1000,7 +1041,7 @@ fn elide(draw: &dyn DrawContext, text: &str, max: f32) -> String {
 }
 
 pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenView<'_>) {
-    let (snapshot, scroll, confirm, signed_in, error) = {
+    let (snapshot, scroll, confirm, signed_in, error, rot) = {
         let Some(st) = try_state() else { return };
         (
             st.snapshot.clone(),
@@ -1008,6 +1049,7 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
             st.confirm,
             st.signed_in,
             st.account_error.clone(),
+            st.rot,
         )
     };
     let status = crate::ui::try_ui().and_then(|u| u.status.as_ref().map(|(line, _)| line.clone()));
@@ -1095,14 +1137,11 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
     }
     draw.text(&snapshot.name, [text_x, l.name_y], TEXT, true);
 
-    // The player, turned toward the cursor as `InventoryScreen` draws one.
+    // The player, turned as Java's `RotatableGUIPlayer` turns it: a drag inside the preview.
     let box_ = l.preview;
     let mut view = None;
     let drawn = if let Some(player) = host.local_player() {
-        let size = (box_[3] / 2.2).max(10.0);
-        // The view's rect is corners (x0, y0, x1, y1), not x/y/width/height.
-        let rect = [box_[0], box_[1], box_[0] + box_[2], box_[1] + box_[3]];
-        let v = GuiEntityView::new(rect, size, 0.0625, GuiEntityLook::At(m));
+        let v = preview_view(screen.rect, rot.look());
         let ok = draw.entity(&GuiEntity::existing(player.entity()), v).is_ok();
         view = Some(v);
         ok
@@ -1462,6 +1501,25 @@ mod tests {
             assert!(l.appearance[1] + l.appearance[3] <= l.done[1]);
             // The + stays above the panel's bottom edge.
             assert!(l.plus[1] + l.plus[3] <= l.panel[1] + l.panel[3]);
+        }
+    }
+
+    #[test]
+    fn the_preview_box_is_the_drag_surface_the_entity_is_drawn_in() {
+        for rect in [[0.0, 0.0, 320.0, 240.0], [0.0, 0.0, 960.0, 540.0]] {
+            let box_ = layout(rect).preview;
+            let corners = preview_rect(rect);
+            assert_eq!(corners, [box_[0], box_[1], box_[0] + box_[2], box_[1] + box_[3]]);
+            assert!(corners[2] > corners[0] && corners[3] > corners[1], "non-empty");
+            // Inside the screen, and clear of the right panel's controls.
+            assert!(corners[0] >= rect[0] && corners[3] <= rect[1] + rect[3]);
+            assert!(corners[2] <= layout(rect).panel[0]);
+            // A press in the middle of it starts the turn; a point on the top bar does not.
+            let middle = [(corners[0] + corners[2]) / 2.0, (corners[1] + corners[3]) / 2.0];
+            let mut rot = PreviewRotation::new(0.0);
+            assert!(rot.press(corners, middle, 0));
+            let mut off = PreviewRotation::new(0.0);
+            assert!(!off.press(corners, [rect[0] + 2.0, rect[1] + 2.0], 0));
         }
     }
 

@@ -31,6 +31,7 @@
 use super::account;
 use super::hooks;
 use super::preview3d;
+use super::rotate::PreviewRotation;
 use super::tex::{self, Image};
 use super::{Load, Outcome, Screen, describe_error, run_job, ui};
 use crate::api::{CosmeticaUser, Icon, Lore, LoreOptions, UpdateLoreDto};
@@ -382,6 +383,18 @@ fn contains(rect: [f32; 4], point: [f32; 2]) -> bool {
     point[0] >= rect[0] && point[1] >= rect[1] && point[0] < rect[0] + rect[2] && point[1] < rect[1] + rect[3]
 }
 
+/// The preview player's box as `GuiEntityView` takes it (corners `x0, y0, x1, y1`): Java's
+/// `preview-player` column, inset for the tag above and the caption below. The rotation's press
+/// test uses the same rectangle.
+fn preview_rect(rect: [f32; 4]) -> [f32; 4] {
+    let column = layout(rect).preview;
+    let width = column[2].min(120.0);
+    let x = column[0] + (column[2] - width) / 2.0;
+    let y = column[1] + 44.0;
+    let h = (column[3] - 58.0).max(40.0);
+    [x, y, x + width, y + h]
+}
+
 /// The lore column's header row: the current line, the colour button and the remove button.
 fn lore_header(col: [f32; 4]) -> [f32; 4] {
     [col[0] + 2.0, col[1] + 2.0, col[2] - 4.0, HEADER]
@@ -536,6 +549,8 @@ struct State {
     palette_open: bool,
     list_scroll: usize,
     grid_scroll: usize,
+    /// The preview player's turn (Java's `RotatableGUIPlayer`): drag to see the back.
+    rot: PreviewRotation,
 }
 
 impl State {
@@ -551,6 +566,7 @@ impl State {
             palette_open: false,
             list_scroll: 0,
             grid_scroll: 0,
+            rot: PreviewRotation::new(0.0),
         }
     }
 
@@ -822,6 +838,8 @@ pub fn on_open(_host: &mut dyn ClientHost) {
         state.palette_open = false;
         state.list_scroll = 0;
         state.grid_scroll = 0;
+        // Java builds a fresh `RotatableGUIPlayer` per screen, facing the viewer.
+        state.rot.reset();
         state.pending = None;
         state.pending_icon = None;
         state.saved = selection_from_user(user.as_ref());
@@ -931,7 +949,7 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
         }
     }
     let tag = tag_data(frame.as_ref(), cached.as_deref(), user.as_ref(), player_name.as_deref());
-    draw_preview(host, draw, &layout, &tag, screen);
+    draw_preview(host, draw, &tag, screen);
 
     if !signed_in {
         let hint = "Sign in to Cosmetica to change your name tag.";
@@ -960,6 +978,11 @@ pub fn click(host: &dyn ClientHost, screen: &ScreenView<'_>, button: i32) -> boo
     }
     let layout = layout(screen.rect);
     let mouse = screen.mouse;
+    // The preview turns when dragged (Java's `RotatableGUIPlayer`), signed in or not: take the
+    // press so the columns under it never see it; `screen_mouse_moved_pre` continues the turn.
+    if state().rot.press(preview_rect(screen.rect), mouse, button) {
+        return true;
+    }
     if !account::signed_in() {
         if contains(layout.lore, mouse) || contains(layout.icon, mouse) {
             ui().note("Sign in to Cosmetica to change your name tag.");
@@ -974,6 +997,21 @@ pub fn click(host: &dyn ClientHost, screen: &ScreenView<'_>, button: i32) -> boo
         return click_icons(&layout, mouse);
     }
     false
+}
+
+/// `screen_mouse_moved_pre`: continue the preview's drag (Java `RotatableGUIPlayer.mouseMoved`):
+/// while the button is held the yaw follows the pointer's x, 1° per GUI pixel; a hover does nothing.
+pub fn rotate_moved(mouse: [f32; 2]) {
+    if let Some(mut state) = try_state() {
+        state.rot.moved(mouse);
+    }
+}
+
+/// `screen_mouse_button_released_pre`: the drag ends and the preview keeps the yaw it was left at.
+pub fn rotate_release() {
+    if let Some(mut state) = try_state() {
+        state.rot.release();
+    }
 }
 
 /// `screen_mouse_scrolled_pre`: the mouse wheel scrolls whichever list it is over.
@@ -1790,23 +1828,16 @@ fn tag_data(frame: Option<&Frame>, cached: Option<&PlayerCosmetics>, user: Optio
 }
 
 /// The preview player and the tag above it, as Java's `RotatableGUIPlayer.showNametag(true)`.
-fn draw_preview(host: &dyn ClientHost, draw: &mut dyn DrawContext, layout: &Layout, tag: &TagData, screen: &ScreenView<'_>) {
-    let column = layout.preview;
-    let width = column[2].min(120.0);
-    let area = [
-        column[0] + (column[2] - width) / 2.0,
-        column[1] + 44.0,
-        width,
-        (column[3] - 58.0).max(40.0),
-    ];
+fn draw_preview(host: &dyn ClientHost, draw: &mut dyn DrawContext, tag: &TagData, screen: &ScreenView<'_>) {
+    // The turn lives with the view's other state; a busy lock skips one frame of the preview
+    // rather than drawing it at the wrong angle.
+    let Some(rot) = try_state().map(|s| s.rot) else { return };
+    let corners = preview_rect(screen.rect);
+    let area = [corners[0], corners[1], corners[2] - corners[0], corners[3] - corners[1]];
     if let Some(player) = host.local_player() {
         let size = (area[3] / 2.4).min(area[2] / 1.1).max(12.0);
-        let view = GuiEntityView::new(
-            [area[0], area[1], area[0] + area[2], area[1] + area[3]],
-            size,
-            0.0625,
-            GuiEntityLook::At(screen.mouse),
-        );
+        // Java's `RotatableGUIPlayer`: the player turns only when dragged, 1° per GUI pixel.
+        let view = GuiEntityView::new(corners, size, 0.0625, rot.look());
         if draw.entity(&GuiEntity::existing(player.entity()), view).is_ok() {
             let _ = preview3d::draw(host, draw, view);
         }
@@ -2009,6 +2040,27 @@ mod tests {
         assert_eq!(LorePage::Titles.label(), "Titles");
         assert_eq!(LorePage::Pronouns.label(), "Pronouns");
         assert_eq!(LorePage::Connections.label(), "Connections");
+    }
+
+    #[test]
+    fn the_preview_box_is_the_drag_surface() {
+        for rect in [[0.0, 0.0, 480.0, 270.0], [0.0, 0.0, 1280.0, 720.0]] {
+            let column = layout(rect).preview;
+            let corners = preview_rect(rect);
+            assert!(corners[2] > corners[0] && corners[3] > corners[1], "non-empty at {rect:?}");
+            // Centred in Java's `preview-player` column, clear of the two side columns.
+            assert!(corners[0] >= column[0] && corners[2] <= column[0] + column[2]);
+            assert!(corners[3] <= column[1] + column[3]);
+            let l = layout(rect);
+            assert!(corners[0] >= l.lore[0] + l.lore[2]);
+            assert!(corners[2] <= l.icon[0]);
+            // A press in its middle turns the player; one in the lore column does not.
+            let middle = [(corners[0] + corners[2]) / 2.0, (corners[1] + corners[3]) / 2.0];
+            let mut rot = PreviewRotation::new(0.0);
+            assert!(rot.press(corners, middle, 0));
+            let mut off = PreviewRotation::new(0.0);
+            assert!(!off.press(corners, [l.lore[0] + 2.0, middle[1]], 0));
+        }
     }
 
     #[test]
