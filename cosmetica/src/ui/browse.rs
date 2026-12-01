@@ -31,6 +31,7 @@ use crate::cosmetics::{AccessoryInstance, Attachment, ImageCosmetic, PlayerCosme
 use crate::store::store;
 use crate::ui::account;
 use crate::ui::hooks;
+use crate::ui::preview3d;
 use crate::ui::tex;
 use crate::ui::{Load, Screen, describe_error, open, run_job, try_ui, ui};
 use mod_api::client::widgets::{ScreenWidget, ScreenWidgets, TextField};
@@ -1721,12 +1722,15 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenVi
     } else {
         GuiEntityLook::At(screen.mouse)
     };
-    let drawn = host.local_player().map(|player| {
-        draw.entity(
-            &GuiEntity::existing(player.entity()),
-            GuiEntityView::new(frame, size, 0.0625, look),
-        )
-    });
+    let view = GuiEntityView::new(frame, size, 0.0625, look);
+    let drawn = host
+        .local_player()
+        .map(|player| draw.entity(&GuiEntity::existing(player.entity()), view));
+    if matches!(drawn, Some(Ok(()))) {
+        // Our dynamic textures cannot be sampled by the engine's GUI path: the layer captured
+        // this copy's cosmetics for the CPU overlay (`ui::preview3d`).
+        let _ = preview3d::draw(host, draw, view);
+    }
     if !matches!(drawn, Some(Ok(()))) {
         let note = "Join a world to preview cosmetics";
         draw.text(note, [px + 6.0, py + ph / 2.0 - 4.0], 0xFF_A0_A0_A0, false);

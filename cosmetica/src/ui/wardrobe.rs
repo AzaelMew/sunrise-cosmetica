@@ -32,7 +32,7 @@
 //! callbacks only ever `try_lock` it.
 
 use super::tex::{self, Image};
-use super::{Load, MOD_ID, Screen, account, describe_error, hooks, run_job, try_ui, ui};
+use super::{Load, MOD_ID, Screen, account, describe_error, hooks, preview3d, run_job, try_ui, ui};
 use crate::api::{CreateOutfitDto, Outfit};
 use crate::cosmetics::from_outfit;
 use crate::store::store;
@@ -1454,7 +1454,9 @@ fn draw_replace(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &Scre
         // The view's rect is corners (x0, y0, x1, y1); `preview` is x/y/width/height.
         let rect = [preview[0], preview[1], preview[0] + preview[2], preview[1] + preview[3]];
         let view = GuiEntityView::new(rect, 30.0, 0.0625, GuiEntityLook::At(screen.mouse));
-        let _ = draw.entity(&GuiEntity::existing(player.entity()), view);
+        if draw.entity(&GuiEntity::existing(player.entity()), view).is_ok() {
+            let _ = preview3d::draw(host, draw, view);
+        }
     }
     draw.text(
         &source_name,

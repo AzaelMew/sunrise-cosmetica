@@ -7,10 +7,12 @@ mod auth;
 mod cape;
 mod cosmetics;
 pub mod equipment;
+mod gui_capture;
 mod image;
 mod live;
 mod model;
 mod nametag;
+mod preview_raster;
 mod render;
 pub mod session;
 mod settings;
@@ -363,7 +365,11 @@ impl Hooks for Mod {
         }
         store().schedule_players(Instant::now());
         gc_textures(host);
+        // A preview is drawn only while its screen is open; the layer captures for it then.
+        ui::preview_wanted(false);
         ui::hooks::tick(host);
+        // A draw callback has no mutable host: the preview's texture is uploaded here.
+        ui::preview3d::pump(host);
     }
 
     fn screen_init_post(&self, host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {

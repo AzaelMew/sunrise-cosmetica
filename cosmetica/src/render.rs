@@ -3,6 +3,7 @@
 
 use crate::cape::{self, CapeMotion};
 use crate::cosmetics::{self, AccessoryInstance, Attachment, PlayerCosmetics};
+use crate::gui_capture::{self, CapturedQuad, RootTilt, Xform};
 use crate::model::{self, Mat4, Quad};
 use crate::store::{self, EntityInfo, Texture};
 use mod_api::*;
@@ -107,65 +108,189 @@ fn accessory_kind_enabled(s: &store::Settings, a: &AccessoryInstance) -> bool {
     }
 }
 
-/// Model-root frame: vanilla model space (y down, texels/16 = blocks).
-/// The player renderer scales the whole model by 0.9375 (`AvatarRenderer.scale`, Sunrise
-/// `mobs/render.rs` `species_scale`) after the flip and before the -1.501 lift; the layer frame
-/// starts before it, so capes, elytras and accessories must apply it themselves.
-const AVATAR_SCALE: f32 = 0.9375;
+/// The whole-body tilt this layer frame takes from the render state: vanilla
+/// `AvatarRenderer.setupRotations` turns gliding, swimming and spinning players.
+fn root_tilt(entity: &EntityRenderState) -> RootTilt {
+    entity.living.as_ref().map_or(RootTilt::None, |living| {
+        RootTilt::of(living.pose, entity.pitch, entity.age, living.is_in_water)
+    })
+}
 
 /// The layer frame is the body's yaw only; vanilla `AvatarRenderer.setupRotations` also tilts the
 /// whole body while gliding, swimming or riptide-spinning. Apply it, then the model-root flip.
+/// (The pose sequence is shared with `gui_capture`, so a screen's copy is framed identically.)
 fn enter_model_root(draw: &mut dyn BlockEntityDrawContext, entity: &EntityRenderState) {
-    // This frame is vanilla's turned 180 degrees about Y (+z forward instead of -z), so vanilla's
-    // X rotations change sign and its z translations flip (R_y(180) R_x(a) R_y(180) = R_x(-a)).
-    if let Some(living) = &entity.living {
-        let x_rot = entity.pitch;
-        match living.pose {
-            // `fallFlyingScale` reaches 1 after ~10 ticks of gliding; the frame doesn't carry it.
-            Pose::FallFlying => draw.rotate_about([1.0, 0.0, 0.0], 90.0 + x_rot, [0.0; 3]),
-            Pose::SpinAttack => {
-                draw.rotate_about([1.0, 0.0, 0.0], 90.0 + x_rot, [0.0; 3]);
-                draw.rotate_about([0.0, 1.0, 0.0], entity.age * -75.0, [0.0; 3]);
-            }
-            Pose::Swimming => {
-                let target = if living.is_in_water { -90.0 - x_rot } else { -90.0 };
-                draw.rotate_about([1.0, 0.0, 0.0], -target, [0.0; 3]);
-                draw.translate([0.0, -1.0, -0.3]);
-            }
-            _ => {}
-        }
-    }
-    draw.scale([AVATAR_SCALE, -AVATAR_SCALE, -AVATAR_SCALE]);
-    draw.translate([0.0, -1.501, 0.0]);
+    gui_capture::enter_model_root(draw, root_tilt(entity));
 }
 
-/// Compose a part's chain from the root down into the draw stack.
+/// Compose a part's chain from the root down into the draw stack (shared with `gui_capture`).
 fn enter_part(draw: &mut dyn BlockEntityDrawContext, body: &dyn FrameModel, name: &str) -> Option<bool> {
-    let part = body.part(name)?;
-    let mut chain = vec![part];
-    let mut cur = part.parent;
-    while let Some(i) = cur {
-        let p = body.part_at(i)?;
-        chain.push(p);
-        cur = p.parent;
+    gui_capture::enter_part(draw, body, name)
+}
+
+/// Append `quads` transformed by `m` (already the whole layer-frame chain, including the
+/// model-root flip) to a capture, with the UVs mapped into their animation frame exactly as
+/// [`draw_quads`] maps them and the texels the CPU sampler reads.
+#[allow(clippy::too_many_arguments)]
+fn capture_quads(
+    into: &mut Vec<CapturedQuad>,
+    m: &Mat4,
+    quads: &[Quad],
+    scale: f32,
+    frame: u32,
+    frames: u32,
+    v_scale: f32,
+    tex: std::sync::Arc<crate::image::Decoded>,
+    translucent: bool,
+) {
+    let frames = frames.max(1) as f32;
+    let f = frame as f32;
+    for q in quads {
+        let mut captured = CapturedQuad {
+            pos: [[0.0; 3]; 4],
+            uv: q.uv.map(|[u, v]| [u, (f + v * v_scale) / frames]),
+            tex: tex.clone(),
+            translucent,
+        };
+        for (i, p) in q.pos.iter().enumerate() {
+            captured.pos[i] = model::transform_point(m, &[p[0] * scale, p[1] * scale, p[2] * scale]);
+        }
+        into.push(captured);
     }
-    for p in chain.iter().rev() {
-        let q = p.local_pose;
-        draw.translate([q[0] / 16.0, q[1] / 16.0, q[2] / 16.0]);
-        if q[5] != 0.0 {
-            draw.rotate_about([0.0, 0.0, 1.0], q[5].to_degrees(), [0.0; 3]);
-        }
-        if q[4] != 0.0 {
-            draw.rotate_about([0.0, 1.0, 0.0], q[4].to_degrees(), [0.0; 3]);
-        }
-        if q[3] != 0.0 {
-            draw.rotate_about([1.0, 0.0, 0.0], q[3].to_degrees(), [0.0; 3]);
-        }
-        if q[6] != 1.0 || q[7] != 1.0 || q[8] != 1.0 {
-            draw.scale([q[6], q[7], q[8]]);
+}
+
+/// What a menu's preview overlay should draw for `entity`, a screen's copy of the player: the
+/// quads this layer would submit, in its own frame ([`gui_capture`]), with the texels of every
+/// texture and depth-only boxes of the player's body. None when there is nothing to draw (or the
+/// body's model is missing, in which case nothing can be occluded safely).
+fn capture_gui_copy(
+    entity: &EntityRenderState,
+    model: Option<&dyn FrameModel>,
+) -> Option<gui_capture::Capture> {
+    let plan = plan(entity)?;
+    // Whole images for the CPU sampler: the overlay samples the same pixels the GPU had uploaded.
+    let pixels = |url: &str| -> Option<std::sync::Arc<crate::image::Decoded>> {
+        store::try_store()?
+            .textures
+            .get(url)
+            .and_then(|e| e.pixels.clone())
+    };
+    let body = model?;
+
+    let mut root_form = Xform::new();
+    gui_capture::enter_model_root(&mut root_form, root_tilt(entity));
+    let root = root_form.m;
+    let mut capture = gui_capture::Capture {
+        // `Mob::height()`: what the engine's GUI matrix lifts the model by.
+        height: entity.size[1],
+        // The engine poses the copy with this body yaw (`EntityRenderState`'s `body_rot`).
+        body_yaw: entity.living.as_ref().map_or(0.0, |l| l.body_rot),
+        ..Default::default()
+    };
+
+    let living = entity.living.as_ref();
+    let crouching = living.is_some_and(|l| l.pose == Pose::Crouching);
+    let gliding = living.is_some_and(|l| l.pose == Pose::FallFlying);
+    let cloak_drawn = plan.cloak.is_some() && !plan.info.elytra;
+    capture.has_cloak = plan.cloak.is_some();
+
+    // Cape: hidden while gliding wings are worn, as vanilla's CapeLayer.
+    if cloak_drawn {
+        let url = plan
+            .cosmetics
+            .cloak
+            .as_ref()
+            .map(|c| c.texture_url.clone())
+            .unwrap_or_default();
+        if let (Some(tex), Some(living), Some(px)) = (plan.cloak, living, pixels(&url)) {
+            let pose = {
+                let mut m = motions().lock().ok()?;
+                let motion = m.entry(entity.id).or_default();
+                motion.update(entity.position, entity.age);
+                motion.pose_gliding(
+                    living.body_rot,
+                    living.walk_animation_pos,
+                    living.walk_animation_speed,
+                    if gliding { 1.0 } else { 0.0 },
+                    entity.partial,
+                )
+            };
+            let quads = cape::cape_quads(&pose, crouching, plan.info.chest);
+            let tpf = plan.cosmetics.cloak.as_ref().map_or(1, |c| c.ticks_per_frame);
+            capture_quads(
+                &mut capture.quads,
+                &root,
+                &quads,
+                1.0 / 16.0,
+                frame_of(&tex, tpf, plan.tick),
+                tex.frames,
+                tex.v_scale,
+                px,
+                true,
+            );
         }
     }
-    Some(part.visible)
+
+    // Elytra wings (their own texture, or the cloak's with vanilla's wing layout).
+    capture.has_elytra = plan.info.elytra && (plan.elytra_tex.is_some() || plan.cloak.is_some());
+    if plan.info.elytra {
+        let tex = plan.elytra_tex.or(plan.cloak);
+        let url = if plan.elytra_tex.is_some() {
+            plan.cosmetics.elytra.as_ref().map(|c| c.texture_url.clone())
+        } else {
+            plan.cosmetics.cloak.as_ref().map(|c| c.texture_url.clone())
+        }
+        .unwrap_or_default();
+        let tpf = plan
+            .cosmetics
+            .elytra
+            .as_ref()
+            .or(plan.cosmetics.cloak.as_ref())
+            .map_or(1, |c| c.ticks_per_frame);
+        if let (Some(tex), Some(px)) = (tex, pixels(&url)) {
+            let quads = cape::elytra_quads(if gliding {
+                cape::ElytraState::gliding(1.0)
+            } else if crouching {
+                cape::ElytraState::crouching()
+            } else {
+                cape::ElytraState::standing()
+            });
+            let frame = frame_of(&tex, tpf, plan.tick);
+            capture_quads(&mut capture.quads, &root, &quads, 1.0 / 16.0, frame, tex.frames, tex.v_scale, px, true);
+        }
+    }
+
+    // Depth-only body boxes, so a cosmetic behind the player is not painted over it.
+    capture.occluders = gui_capture::occluders(body, plan.info.slim, &root);
+
+    for (a, baked, tex) in &plan.accessories {
+        if hidden_by_equipment(a, baked, &plan.info, cloak_drawn) {
+            continue;
+        }
+        // Mirrored accessories swap sides (HumanoidAccessoriesLayer.java:94-141).
+        let att = if a.mirrored { mirror_side(a.attachment) } else { a.attachment };
+        let part_name = model::part_name(to_model_attachment(att));
+        let Some(px) = pixels(&a.texture_url) else { continue };
+        let mut part_form = Xform::new();
+        if gui_capture::enter_part(&mut part_form, body, part_name) != Some(true) {
+            continue;
+        }
+        let m = model::accessory_matrix(to_model_attachment(a.attachment), a.offset, a.mirrored, plan.info.slim);
+        let chain = model::mat_mul(&root, &part_form.m);
+        let quads = model::transform_quads(baked, &m);
+        capture_quads(
+            &mut capture.quads,
+            &chain,
+            &quads,
+            1.0,
+            frame_of(tex, a.ticks_per_frame, plan.tick),
+            tex.frames,
+            tex.v_scale,
+            px,
+            false,
+        );
+    }
+    Some(capture)
 }
 
 /// Animation frame for a texture, Java CosmeticaTexture tick loop (counter per client tick).
@@ -246,10 +371,25 @@ impl EntityRenderLayer for CosmeticsLayer {
         draw: &mut dyn BlockEntityDrawContext,
         stock: &mut dyn StockLayerDraw,
     ) -> Result<(), String> {
-        // A screen's copy of a player (the menus' preview, the inventory): the engine's GUI path
-        // samples only its GUI atlas, so our dynamic textures would come out as garbage there.
-        // Draw the stock layers and leave the cosmetics out until the preview overlay draws them.
+        // A screen's copy of a player (the menus' preview, the inventory) stands where the player
+        // does and has an id of its own. The engine's GUI path samples only its GUI atlas, so our
+        // dynamic textures would come out as garbage there: draw the stock layers, and hand the
+        // cosmetics to the menu's own CPU overlay (`ui::preview3d`) instead of submitting quads.
         if store::try_store().is_some_and(|st| !st.entities.contains_key(&entity.id)) {
+            if crate::ui::preview_open() {
+                if let Some(capture) = capture_gui_copy(entity, model) {
+                    let stock_cape = !capture.has_cloak;
+                    let stock_wings = !capture.has_elytra;
+                    if stock_cape {
+                        let _ = stock.draw_stock_layer(StockLayer::Cape);
+                    }
+                    if stock_wings {
+                        let _ = stock.draw_stock_layer(StockLayer::Wings);
+                    }
+                    gui_capture::publish(capture);
+                    return Ok(());
+                }
+            }
             let _ = stock.draw_stock_layer(StockLayer::Cape);
             let _ = stock.draw_stock_layer(StockLayer::Wings);
             return Ok(());

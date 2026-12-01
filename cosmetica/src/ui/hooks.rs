@@ -5,7 +5,7 @@
 //! OptionsScreenMixin.java` (the button that opens the menu) and `ModMenuCompat.java` (the Mods
 //! screen entry, here `Registrar::register_config_screen`).
 
-use super::{Load, MOD_ID, Screen, SnipeTarget, close, open, pump, settings_screen, sniper, try_ui, ui, wheel};
+use super::{Load, MOD_ID, Screen, SnipeTarget, close, open, preview_wanted, pump, settings_screen, sniper, try_ui, ui, wheel};
 use crate::store::store;
 use mod_api::client::widgets::{Button, ScreenWidgets};
 use mod_api::*;
@@ -111,9 +111,15 @@ fn add_menu_button(screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
 /// `screen_render_pre`: draw the open view under its mounted widgets.
 pub fn screen_render_pre(host: &dyn ClientHost, draw: &mut dyn DrawContext, screen: &ScreenView<'_>) -> Flow {
     if screen.mod_screen != Some(MOD_ID) {
+        preview_wanted(false);
         return Flow::Continue;
     }
     let Some(u) = try_ui() else { return Flow::Continue };
+    // These views draw the local player; the layer captures its cosmetics for the CPU overlay.
+    preview_wanted(matches!(
+        u.screen,
+        Some(Screen::Home | Screen::Browse | Screen::Wardrobe | Screen::StyleNametag)
+    ));
     if !matches!(u.screen, Some(Screen::Wheel) | Some(Screen::Sniper) | None) {
         // Vanilla's `Screen.renderBackground` for the Java menus: blur, then the dark in-world
         // menu background (or the opaque one with no world).
