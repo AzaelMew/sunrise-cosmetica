@@ -46,7 +46,7 @@ fn plan(entity_id: u32) -> Option<Plan> {
     if info.local && !st.settings.show_own {
         return None;
     }
-    let cosmetics = st.cosmetics(info.uuid)?;
+    let cosmetics = st.drawn_cosmetics(info.uuid)?;
     let s = &st.settings;
     let mut accessories = Vec::new();
     if s.show_accessories {
@@ -91,7 +91,28 @@ fn accessory_kind_enabled(s: &store::Settings, a: &AccessoryInstance) -> bool {
 /// starts before it, so capes, elytras and accessories must apply it themselves.
 const AVATAR_SCALE: f32 = 0.9375;
 
-fn enter_model_root(draw: &mut dyn BlockEntityDrawContext) {
+/// The layer frame is the body's yaw only; vanilla `AvatarRenderer.setupRotations` also tilts the
+/// whole body while gliding, swimming or riptide-spinning. Apply it, then the model-root flip.
+fn enter_model_root(draw: &mut dyn BlockEntityDrawContext, entity: &EntityRenderState) {
+    // This frame is vanilla's turned 180 degrees about Y (+z forward instead of -z), so vanilla's
+    // X rotations change sign and its z translations flip (R_y(180) R_x(a) R_y(180) = R_x(-a)).
+    if let Some(living) = &entity.living {
+        let x_rot = entity.pitch;
+        match living.pose {
+            // `fallFlyingScale` reaches 1 after ~10 ticks of gliding; the frame doesn't carry it.
+            Pose::FallFlying => draw.rotate_about([1.0, 0.0, 0.0], 90.0 + x_rot, [0.0; 3]),
+            Pose::SpinAttack => {
+                draw.rotate_about([1.0, 0.0, 0.0], 90.0 + x_rot, [0.0; 3]);
+                draw.rotate_about([0.0, 1.0, 0.0], entity.age * -75.0, [0.0; 3]);
+            }
+            Pose::Swimming => {
+                let target = if living.is_in_water { -90.0 - x_rot } else { -90.0 };
+                draw.rotate_about([1.0, 0.0, 0.0], -target, [0.0; 3]);
+                draw.translate([0.0, -1.0, -0.3]);
+            }
+            _ => {}
+        }
+    }
     draw.scale([AVATAR_SCALE, -AVATAR_SCALE, -AVATAR_SCALE]);
     draw.translate([0.0, -1.501, 0.0]);
 }
@@ -240,7 +261,7 @@ impl EntityRenderLayer for CosmeticsLayer {
                 let quads = cape::cape_quads(&pose, crouching, plan.info.chest);
                 let tpf = plan.cosmetics.cloak.as_ref().map_or(1, |c| c.ticks_per_frame);
                 draw.push();
-                enter_model_root(draw);
+                enter_model_root(draw, entity);
                 draw_quads(draw, tex.rt_translucent, &quads, 1.0 / 16.0, frame_of(&tex, tpf, plan.tick), tex.frames, tex.v_scale, 0xFFFFFF);
                 draw.pop();
             }
@@ -263,13 +284,22 @@ impl EntityRenderLayer for CosmeticsLayer {
                     cape::ElytraState::standing()
                 });
                 draw.push();
-                enter_model_root(draw);
+                enter_model_root(draw, entity);
                 draw_quads(draw, tex.rt_translucent, &quads, 1.0 / 16.0, frame_of(&tex, tpf, plan.tick), tex.frames, tex.v_scale, 0xFFFFFF);
                 draw.pop();
             }
         }
 
         let Some(body) = model else { return Ok(()) };
+        if std::env::var_os("COSMETICA_DEBUG_POSE").is_some() && plan.tick % 20 == 0 {
+            let mut chain = Vec::new();
+            let mut cur = body.part("head");
+            while let Some(p) = cur {
+                chain.push(format!("{}={:?}", p.name, p.local_pose));
+                cur = p.parent.and_then(|i| body.part_at(i));
+            }
+            eprintln!("cosmetica pose {:?}: {} info={:?} cloak={} elytra_tex={}", living.map(|l| l.pose), chain.join(" <- "), plan.info, plan.cloak.is_some(), plan.elytra_tex.is_some());
+        }
         for (a, baked, tex) in &plan.accessories {
             if hidden_by_equipment(a, baked, &plan.info, cloak_drawn) {
                 continue;
@@ -278,7 +308,7 @@ impl EntityRenderLayer for CosmeticsLayer {
             let att = if a.mirrored { mirror_side(a.attachment) } else { a.attachment };
             let part_name = model::part_name(to_model_attachment(att));
             draw.push();
-            enter_model_root(draw);
+            enter_model_root(draw, entity);
             let visible = enter_part(draw, body, part_name);
             if visible == Some(true) {
                 let m: Mat4 = model::accessory_matrix(to_model_attachment(a.attachment), a.offset, a.mirrored, plan.info.slim);

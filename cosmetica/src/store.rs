@@ -127,7 +127,7 @@ impl Default for Settings {
 
 pub enum Job {
     Player { uuid: u128, name: String },
-    Texture { url: String },
+    Texture { url: String, api_frames: u32 },
     Model { url: String, uv_rotations: bool },
 }
 
@@ -157,6 +157,9 @@ pub struct Store {
     /// 1x1 translucent black for name-tag backgrounds (vanilla's 25 % background).
     pub bg_created: bool,
     pub bg_rt: Option<RenderTypeRef>,
+    /// While a menu previews an outfit, the local player draws this instead of their fetched look
+    /// (menus set it with [`Store::set_preview`] and must clear it when they close).
+    pub preview: Option<Arc<PlayerCosmetics>>,
     /// Cosmetica JWT after a successful login (auth/session work fills it); None = signed out.
     pub jwt: Option<String>,
     /// Remote players' worn equipment by entity id: a per-tick snapshot of
@@ -196,6 +199,7 @@ impl Store {
             needs_render_types: HashSet::new(),
             bg_created: false,
             bg_rt: None,
+            preview: None,
             jwt: None,
             remote_equipment: HashMap::new(),
         }
@@ -208,6 +212,24 @@ impl Store {
         if let Some(tx) = &self.jobs {
             let _ = tx.send(job);
         }
+    }
+
+    /// Preview `c` on the local player (None restores their real look). Queues its assets.
+    pub fn set_preview(&mut self, c: Option<PlayerCosmetics>) {
+        if let Some(c) = &c {
+            self.want_assets(c);
+        }
+        self.preview = c.map(Arc::new);
+    }
+
+    /// What to draw for `uuid`: the menu preview for the local player, else [`Self::cosmetics`].
+    pub fn drawn_cosmetics(&self, uuid: u128) -> Option<Arc<PlayerCosmetics>> {
+        if self.local_uuid == Some(uuid) {
+            if let Some(p) = &self.preview {
+                return Some(p.clone());
+            }
+        }
+        self.cosmetics(uuid)
     }
 
     /// The cosmetics to draw for `uuid`: the fresh ones, or the previous while refreshing.
@@ -244,7 +266,7 @@ impl Store {
             url.to_owned(),
             TexEntry { id, state: TexState::Pending, api_frames: api_frames.max(1), is_cape, v_scale: 1.0, pixels: None },
         );
-        self.submit(Job::Texture { url: url.to_owned() });
+        self.submit(Job::Texture { url: url.to_owned(), api_frames: api_frames.max(1) });
     }
 
     pub fn want_model(&mut self, url: &str, uv_rotations: bool) {
@@ -478,8 +500,13 @@ fn run_job(api: &Api, cache: Option<&std::path::Path>, job: Job) -> JobResult {
                 });
             JobResult::Player { uuid, result }
         }
-        Job::Texture { url } => {
-            let result = fetch_bytes(api, cache, &url).and_then(|b| image::decode(&b));
+        Job::Texture { url, api_frames } => {
+            // Huge textures (2048 px capes, tall animation strips) are shrunk here, off the game
+            // thread: the GPU's largest texture is often 16384 px and every frame is drawn small.
+            let result = fetch_bytes(api, cache, &url).and_then(|b| image::decode(&b)).map(|mut d| {
+                d.image = image::downscale_to_width(d.image, 512, d.frames.max(1) * api_frames.max(1));
+                d
+            });
             JobResult::Texture { url, result }
         }
         Job::Model { url, uv_rotations } => {

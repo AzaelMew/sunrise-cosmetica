@@ -27,7 +27,7 @@ fn plan(entity_id: u32) -> Option<TagPlan> {
     if info.local && !st.settings.show_own {
         return None;
     }
-    let c = st.cosmetics(info.uuid)?;
+    let c = st.drawn_cosmetics(info.uuid)?;
     let s = &st.settings;
     let lore = c.lore.as_ref().filter(|_| s.show_lore).map(|l| l.text.clone()).filter(|t| !t.is_empty());
     let lore_icon = c

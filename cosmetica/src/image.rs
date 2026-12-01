@@ -40,9 +40,9 @@
 use std::io::Cursor;
 
 /// Largest accepted side of a decoded image, in pixels.
-pub const MAX_SIDE: u32 = 8192;
+pub const MAX_SIDE: u32 = 32768;
 /// Largest accepted RGBA buffer, in bytes (one stacked image).
-pub const MAX_RGBA_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_RGBA_BYTES: usize = 256 * 1024 * 1024;
 /// Largest accepted frame count.
 pub const MAX_FRAMES: u32 = 512;
 
@@ -1389,5 +1389,75 @@ mod cape_layout_tests {
         assert_eq!((out.width, out.height, frames, v), (128, 192, 3, 1.0));
         let slot = Rgba { width: 64, height: 64, data: vec![0; 64 * 64 * 4] };
         assert_eq!(cape_layout(slot, 1).2, 0.5);
+    }
+}
+
+/// Shrink `img` by the smallest whole factor that brings its width to at most `max_width`,
+/// averaging each `f x f` block (alpha-weighted, so transparent texels don't darken edges).
+/// Heights stay divisible per frame because the factor divides both sides' tile grids when the
+/// caller passes frame-aligned images (a factor that does not divide the height is lowered).
+pub fn downscale_to_width(img: Rgba, max_width: u32, frames: u32) -> Rgba {
+    if img.width <= max_width || max_width == 0 {
+        return img;
+    }
+    let frames = frames.max(1);
+    let frame_h = (img.height / frames).max(1);
+    let mut f = img.width.div_ceil(max_width);
+    while f > 1 && (img.width % f != 0 || frame_h % f != 0) {
+        f -= 1;
+    }
+    if f <= 1 {
+        return img;
+    }
+    let (w, h) = (img.width / f, img.height / f);
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let (mut r, mut g, mut b, mut a) = (0u64, 0u64, 0u64, 0u64);
+            for dy in 0..f {
+                let row = ((y * f + dy) * img.width + x * f) as usize * 4;
+                for dx in 0..f as usize {
+                    let p = &img.data[row + dx * 4..row + dx * 4 + 4];
+                    let pa = p[3] as u64;
+                    r += p[0] as u64 * pa;
+                    g += p[1] as u64 * pa;
+                    b += p[2] as u64 * pa;
+                    a += pa;
+                }
+            }
+            let n = (f * f) as u64;
+            let o = ((y * w + x) * 4) as usize;
+            if a > 0 {
+                out[o] = (r / a) as u8;
+                out[o + 1] = (g / a) as u8;
+                out[o + 2] = (b / a) as u8;
+            }
+            out[o + 3] = (a / n) as u8;
+        }
+    }
+    Rgba { width: w, height: h, data: out }
+}
+
+#[cfg(test)]
+mod downscale_tests {
+    use super::*;
+
+    #[test]
+    fn huge_animated_cape_shrinks_by_a_whole_factor_per_frame() {
+        // 10 square 2048 frames (a real Cosmetica cape is 2048x20480).
+        let img = Rgba { width: 2048, height: 20480, data: vec![200; 2048 * 20480 * 4] };
+        let out = downscale_to_width(img, 512, 10);
+        assert_eq!((out.width, out.height), (512, 5120));
+        assert_eq!(out.data[0..4], [200, 200, 200, 200]);
+    }
+
+    #[test]
+    fn small_images_are_untouched_and_transparent_texels_do_not_darken() {
+        let img = Rgba { width: 4, height: 2, data: vec![255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0] };
+        let out = downscale_to_width(img.clone(), 4, 1);
+        assert_eq!(out.width, 4);
+        let out = downscale_to_width(img, 2, 1);
+        assert_eq!((out.width, out.height), (2, 1));
+        assert_eq!(&out.data[0..4], &[255, 0, 0, 127]);
     }
 }
