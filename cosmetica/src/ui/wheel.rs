@@ -165,7 +165,9 @@ pub fn draw(draw: &mut dyn DrawContext, screen: &ScreenView<'_>, ui: &Ui) {
             .as_deref()
             .map(|u| format!("{u}?width=276"))
             .unwrap_or_default();
-        let tint = if outfit.usable { 0xFF_FF_FF_FF } else { 0x80_FF_FF_FF };
+        // Java `drawThumbs`: 50 % for the equipped outfit or an unusable one, 80 % otherwise.
+        let chosen = outfit.id.as_deref().is_some_and(|id| Some(id) == selected.as_deref());
+        let tint = if chosen || !outfit.usable { 0x80_FF_FF_FF } else { 0xCC_FF_FF_FF };
         match tex::image(&url) {
             Some(image) => draw_thumbnail(draw, &image, dst, tint),
             None => draw.fill(dst, 0x60_40_40_60),
@@ -184,13 +186,17 @@ pub fn draw(draw: &mut dyn DrawContext, screen: &ScreenView<'_>, ui: &Ui) {
     draw.text("<", [arrow_l, g.title_y], 0xFF_FF_FF_FF, true);
     draw.text(">", [arrow_r, g.title_y], 0xFF_FF_FF_FF, true);
 
-    let centre = if hovered == Some(SECTORS) { "Unequip" } else { "None" };
-    draw.text(
-        centre,
-        [g.cx - draw.text_width(centre) / 2.0, g.cy - 4.0],
-        0xFF_FF_FF_FF,
-        true,
-    );
+    // The centre is the barrier picture at 80 % alpha (`OutfitWheelScreen.drawThumbs`'s centre
+    // quad, `NO_OUTFIT_LOCATION` = `minecraft:textures/item/barrier.png`), a third of the
+    // thumbnail box each way from the middle.
+    if !outfits.is_empty() {
+        let side = size / 3.0 * 2.0;
+        let dst = [g.cx - side / 2.0, g.cy - side / 2.0, side, side];
+        let region = GuiBlitRegion::new([0.0, 0.0], [16, 16], [16, 16]);
+        if let Ok(id) = Identifier::parse("minecraft:textures/item/barrier.png") {
+            let _ = draw.draw_gui(&mut |canvas| canvas.texture(&id, dst, region, 0xCC_FF_FF_FF));
+        }
+    }
 
     // Status: loading, failure, signed out, or the last result.
     let line = match &ui.outfits {
