@@ -178,7 +178,8 @@ pub struct CosmeticaUser {
     pub show_ads: Option<bool>,
     pub premium_credits: Option<f64>,
     /// `"none" | "plusplus" | "promax"`.
-    pub premium_renew_plan: Option<String>,
+    /// The API sends a plan name or a number (`0` on live accounts): kept untyped.
+    pub premium_renew_plan: Option<serde_json::Value>,
     pub popularity: Option<f64>,
     pub icon: Option<Icon>,
     pub active_settings: Option<Settings>,
@@ -1573,5 +1574,15 @@ mod tests {
             api.player("HermesCosTest").expect("request").is_none(),
             "404 -> None"
         );
+    }
+}
+
+#[cfg(test)]
+mod self_user_fixture {
+    #[test]
+    fn a_live_self_user_decodes() {
+        let u: super::CosmeticaUser = serde_json::from_str(include_str!("../../testdata/self_user.json")).expect("decodes");
+        let outfit = u.outfit.expect("outfit");
+        assert_eq!(outfit.accessories.len(), 2);
     }
 }

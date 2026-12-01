@@ -1,0 +1,605 @@
+{
+ "uuid": "00000000-0000-4000-8000-000000000000",
+ "dateJoined": 1796104785967,
+ "connections": [],
+ "showAds": false,
+ "premiumCredits": 0,
+ "premiumRenewPlan": 0,
+ "popularity": 0,
+ "dateCapesRequested": null,
+ "modpackId": null,
+ "activeSettings": {
+  "type": "cloud",
+  "clientName": null,
+  "showAccessories": true,
+  "showLore": true,
+  "showIcons": true,
+  "showOfflineIcons": true,
+  "showSpecialIcons": true,
+  "useModpackIcons": true,
+  "disableRegionalEffectsPrompt": false,
+  "showOnlineActivity": true,
+  "allowVisibilityOptionOverrides": true,
+  "externalCapes": [
+   {
+    "service": "mantle",
+    "enabled": true,
+    "replace": false,
+    "name": "Mantle"
+   },
+   {
+    "service": "skinmc",
+    "enabled": true,
+    "replace": false,
+    "name": "SkinMC"
+   },
+   {
+    "service": "minecraft-capes",
+    "enabled": true,
+    "replace": true,
+    "name": "MinecraftCapes"
+   },
+   {
+    "service": "poly-plus",
+    "enabled": true,
+    "replace": false,
+    "name": "Poly Plus"
+   },
+   {
+    "service": "cloaks-plus",
+    "enabled": true,
+    "replace": false,
+    "name": "Cloaks+"
+   },
+   {
+    "service": "labymod",
+    "enabled": true,
+    "replace": false,
+    "name": "LabyMod"
+   },
+   {
+    "service": "optifine",
+    "enabled": true,
+    "replace": false,
+    "name": "OptiFine"
+   },
+   {
+    "service": "official",
+    "enabled": true,
+    "replace": false,
+    "name": "Official"
+   }
+  ]
+ },
+ "icon": {
+  "id": "Fm6z7",
+  "name": "Classic Halo",
+  "description": "The laziest icon ever made",
+  "dateUploaded": 1770447626519,
+  "state": 2,
+  "type": "icon",
+  "popularity": 0,
+  "lastPopularityUpdate": 0,
+  "flags": 0,
+  "frames": 1,
+  "ticksPerFrame": 5,
+  "tier": "none",
+  "modpackId": null,
+  "public": true,
+  "texture": "https://cdn.cosmetica.cc/assets/ff5/ff505d53-04d6-4df3-b5fe-6d1d85bf4bb0.png",
+  "thumbnail": null,
+  "unlocked": true
+ },
+ "outfit": {
+  "id": "11bb92d9-ea94-4467-a1ab-24ea108a92a7",
+  "name": "?at",
+  "public": false,
+  "dateCreated": 1796105988017,
+  "usable": true,
+  "skinSlim": true,
+  "creator": {
+   "uuid": "00000000-0000-4000-8000-000000000000",
+   "dateJoined": 1796104785967,
+   "connections": [],
+   "showAds": false,
+   "premiumCredits": 0,
+   "premiumRenewPlan": 0,
+   "popularity": 0,
+   "dateCapesRequested": null,
+   "modpackId": null,
+   "activeSettings": {
+    "type": "cloud",
+    "clientName": null,
+    "showAccessories": true,
+    "showLore": true,
+    "showIcons": true,
+    "showOfflineIcons": true,
+    "showSpecialIcons": true,
+    "useModpackIcons": true,
+    "disableRegionalEffectsPrompt": false,
+    "showOnlineActivity": true,
+    "allowVisibilityOptionOverrides": true,
+    "externalCapes": [
+     {
+      "service": "mantle",
+      "enabled": true,
+      "replace": false,
+      "name": "Mantle"
+     },
+     {
+      "service": "skinmc",
+      "enabled": true,
+      "replace": false,
+      "name": "SkinMC"
+     },
+     {
+      "service": "minecraft-capes",
+      "enabled": true,
+      "replace": true,
+      "name": "MinecraftCapes"
+     },
+     {
+      "service": "poly-plus",
+      "enabled": true,
+      "replace": false,
+      "name": "Poly Plus"
+     },
+     {
+      "service": "cloaks-plus",
+      "enabled": true,
+      "replace": false,
+      "name": "Cloaks+"
+     },
+     {
+      "service": "labymod",
+      "enabled": true,
+      "replace": false,
+      "name": "LabyMod"
+     },
+     {
+      "service": "optifine",
+      "enabled": true,
+      "replace": false,
+      "name": "OptiFine"
+     },
+     {
+      "service": "official",
+      "enabled": true,
+      "replace": false,
+      "name": "Official"
+     }
+    ]
+   },
+   "type": "user",
+   "username": "TestUser",
+   "skin": "https://textures.minecraft.net/texture/90a5026d5277aecac311930a5779244e237f088d3b556e714e5cbd6b8686e6ad",
+   "slim": true,
+   "dateRecorded": 1796104783513,
+   "dateCapesChecked": 1796104793592,
+   "roles": [
+    "member"
+   ],
+   "lore": null,
+   "online": true,
+   "prefix": null,
+   "suffix": null,
+   "upsideDown": false
+  },
+  "originalCreator": {
+   "uuid": "d2df7fb0-0949-476f-b38f-1027d8f6c28d",
+   "dateJoined": 1770379212740,
+   "connections": [],
+   "showAds": null,
+   "premiumCredits": null,
+   "premiumRenewPlan": null,
+   "popularity": 0,
+   "dateCapesRequested": null,
+   "modpackId": null,
+   "type": "user",
+   "username": "MarlBerry",
+   "skin": "https://textures.minecraft.net/texture/eb1d6088db213d70c6e10226ea5c2fa449e2da11cf35d605ec69b542d8084478",
+   "slim": true,
+   "dateRecorded": 1796096299355,
+   "dateCapesChecked": 1796105288095,
+   "roles": [
+    "member"
+   ],
+   "lore": null,
+   "online": true,
+   "prefix": null,
+   "suffix": null,
+   "upsideDown": false
+  },
+  "cloak": {
+   "id": "rRXjp",
+   "name": "shoji",
+   "description": "this took too long",
+   "dateUploaded": 1795481857348,
+   "state": 2,
+   "type": "cape",
+   "popularity": 44,
+   "lastPopularityUpdate": 1796029150307,
+   "flags": 3,
+   "frames": 20,
+   "ticksPerFrame": 3,
+   "creator": {
+    "uuid": "a5bf1727-f2ae-47aa-9452-15ba28bfadf1",
+    "dateJoined": 1795437668197,
+    "connections": [],
+    "showAds": null,
+    "premiumCredits": null,
+    "premiumRenewPlan": null,
+    "popularity": 44,
+    "dateCapesRequested": null,
+    "modpackId": null,
+    "type": "user",
+    "username": "YTKenshi",
+    "skin": "https://textures.minecraft.net/texture/d4e96e4bf64ac09fdd641d93fd38e404366ee048311d2f9df46967a17b04d6ab",
+    "slim": false,
+    "dateRecorded": 1773625235560,
+    "dateCapesChecked": 1796007939648,
+    "roles": [
+     "member"
+    ],
+    "lore": null,
+    "online": true,
+    "prefix": null,
+    "suffix": null,
+    "upsideDown": false
+   },
+   "texture": "https://cdn.cosmetica.cc/assets/f55/f55655d4-e7ab-421e-a8ec-02f1a55ae06e.png",
+   "thumbnail": "https://cdn.cosmetica.cc/assets/c67/c679b171-74e8-4840-bc58-9b265c381786.webp"
+  },
+  "elytra": {
+   "id": "rRXjp",
+   "name": "shoji",
+   "description": "this took too long",
+   "dateUploaded": 1795481857348,
+   "state": 2,
+   "type": "cape",
+   "popularity": 44,
+   "lastPopularityUpdate": 1796029150307,
+   "flags": 3,
+   "frames": 20,
+   "ticksPerFrame": 3,
+   "creator": {
+    "uuid": "a5bf1727-f2ae-47aa-9452-15ba28bfadf1",
+    "dateJoined": 1795437668197,
+    "connections": [],
+    "showAds": null,
+    "premiumCredits": null,
+    "premiumRenewPlan": null,
+    "popularity": 44,
+    "dateCapesRequested": null,
+    "modpackId": null,
+    "type": "user",
+    "username": "YTKenshi",
+    "skin": "https://textures.minecraft.net/texture/d4e96e4bf64ac09fdd641d93fd38e404366ee048311d2f9df46967a17b04d6ab",
+    "slim": false,
+    "dateRecorded": 1773625235560,
+    "dateCapesChecked": 1796007939648,
+    "roles": [
+     "member"
+    ],
+    "lore": null,
+    "online": true,
+    "prefix": null,
+    "suffix": null,
+    "upsideDown": false
+   },
+   "texture": "https://cdn.cosmetica.cc/assets/f55/f55655d4-e7ab-421e-a8ec-02f1a55ae06e.png",
+   "thumbnail": "https://cdn.cosmetica.cc/assets/c67/c679b171-74e8-4840-bc58-9b265c381786.webp"
+  },
+  "accessories": [
+   {
+    "uuid": "0d7413cc-2f14-4e73-9477-329b8d4ece79",
+    "rawOffset": [
+     0,
+     -0.125,
+     0
+    ],
+    "mirrored": false,
+    "flags": -1,
+    "accessory": {
+     "id": "1NJPH",
+     "name": "Gray Cat Tail",
+     "description": "i use this 4 myself",
+     "dateUploaded": 1791417602769,
+     "state": 2,
+     "type": "accessory",
+     "popularity": 7,
+     "lastPopularityUpdate": 1796083279118,
+     "flags": 0,
+     "frames": 1,
+     "ticksPerFrame": 5,
+     "usesUvRotations": true,
+     "attachment": "body",
+     "offset": [
+      0,
+      6,
+      0,
+      0,
+      6,
+      0
+     ],
+     "creator": {
+      "uuid": "2e1c5112-49d9-4998-9ae8-06e65c83bf1e",
+      "dateJoined": 1791407686922,
+      "connections": [],
+      "showAds": null,
+      "premiumCredits": null,
+      "premiumRenewPlan": null,
+      "popularity": 8,
+      "dateCapesRequested": null,
+      "modpackId": null,
+      "type": "user",
+      "username": "Kyr0us",
+      "skin": "https://textures.minecraft.net/texture/b98ddc5d2750343369af3ce9b804ab47957c8bb45993baace5dbc7e4d699d751",
+      "slim": true,
+      "dateRecorded": 1796059032870,
+      "dateCapesChecked": 1796063612102,
+      "roles": [
+       "member"
+      ],
+      "lore": {
+       "type": "title",
+       "service": null,
+       "content": "Gullible",
+       "color": "white",
+       "formatted": "&fGullible"
+      },
+      "online": false,
+      "prefix": null,
+      "suffix": null,
+      "upsideDown": false
+     },
+     "texture": "https://cdn.cosmetica.cc/assets/3e2/3e271bc0-3320-4d57-a488-c2884b01cc3e.png",
+     "thumbnail": "https://cdn.cosmetica.cc/assets/2b7/2b7ffead-babf-43fc-a49f-937d46a578ee.webp",
+     "model": "https://cdn.cosmetica.cc/assets/5f3/5f326fb0-7ee8-49a5-b7a8-e84333cc66b5.json",
+     "optifineModel": "https://cdn.cosmetica.cc/assets/05d/05db224b-1f44-4041-be39-22970435e250.json",
+     "optifineTexture": "https://cdn.cosmetica.cc/assets/fd0/fd0a0342-1f10-4316-81d0-87f4c4509103.png"
+    },
+    "offset": [
+     0,
+     6,
+     0
+    ]
+   },
+   {
+    "uuid": "e7fe2238-f1fb-41f8-9cf9-5eb363c9d156",
+    "rawOffset": [
+     0,
+     0.71875,
+     -0.09375
+    ],
+    "mirrored": false,
+    "flags": -1,
+    "accessory": {
+     "id": "m56Y4",
+     "name": "Xiekaii Fenrir ears",
+     "description": "white Fenrir ears",
+     "dateUploaded": 1791089883459,
+     "state": 2,
+     "type": "accessory",
+     "popularity": 8,
+     "lastPopularityUpdate": 1796048081610,
+     "flags": 0,
+     "frames": 1,
+     "ticksPerFrame": 5,
+     "usesUvRotations": false,
+     "attachment": "head",
+     "offset": [
+      0,
+      7.5,
+      -1.5,
+      0,
+      7.5,
+      -1.5
+     ],
+     "creator": {
+      "uuid": "b2ed740e-9f12-45d7-a649-971d2cf3f08e",
+      "dateJoined": 1786903803188,
+      "connections": [
+       {
+        "serviceId": "discord",
+        "serviceName": "Discord",
+        "username": "xiekaii",
+        "url": "https://discord.com/users/815946156043272202",
+        "iconUrl": "https://cdn.cosmetica.cc/static/connection/discord.png"
+       },
+       {
+        "serviceId": "spotify",
+        "serviceName": "Spotify",
+        "username": "KAI",
+        "url": "https://open.spotify.com/user/aksw73laovuwfmhuxdae98eaj",
+        "iconUrl": "https://cdn.cosmetica.cc/static/connection/spotify.png"
+       }
+      ],
+      "showAds": null,
+      "premiumCredits": null,
+      "premiumRenewPlan": null,
+      "popularity": 185,
+      "dateCapesRequested": null,
+      "modpackId": null,
+      "type": "user",
+      "username": "Dvil_",
+      "skin": "https://textures.minecraft.net/texture/9688cb1e205645071832390111385381794cd950a1ee4cf3b3587e280c256c96",
+      "slim": false,
+      "dateRecorded": 1796036761872,
+      "dateCapesChecked": 1796107078036,
+      "roles": [
+       "member"
+      ],
+      "lore": {
+       "type": "connection",
+       "service": "discord",
+       "content": "xiekaii",
+       "color": "white",
+       "formatted": "&fxiekaii",
+       "iconUrl": "https://cdn.cosmetica.cc/static/connection/discord.png"
+      },
+      "online": true,
+      "prefix": null,
+      "suffix": null,
+      "upsideDown": false
+     },
+     "texture": "https://cdn.cosmetica.cc/assets/a4c/a4c438e2-da8e-4de7-8f80-959206772237.png",
+     "thumbnail": "https://cdn.cosmetica.cc/assets/ab5/ab54b9b6-2647-4e92-8a1a-6778ce789b1d.webp",
+     "model": "https://cdn.cosmetica.cc/assets/920/9201c7c6-9d89-48bc-8ccb-2f4fdd58c993.json",
+     "optifineModel": "https://cdn.cosmetica.cc/assets/072/07279701-590a-4c69-8ec6-0619d5b59a81.json",
+     "optifineTexture": "https://cdn.cosmetica.cc/assets/937/937b37f6-bb86-4f05-b46f-f9ac0ed2be87.png"
+    },
+    "offset": [
+     0,
+     7.5,
+     -1.5
+    ]
+   }
+  ],
+  "thumbnail": "https://cdn.cosmetica.cc/assets/bdd/bddc7af5-0710-4564-9e3a-aa16e5e9d5f9.webp",
+  "creatorUuid": "00000000-0000-4000-8000-000000000000",
+  "skinUrl": "https://textures.minecraft.net/texture/eb1d6088db213d70c6e10226ea5c2fa449e2da11cf35d605ec69b542d8084478"
+ },
+ "type": "user",
+ "username": "TestUser",
+ "skin": "",
+ "slim": true,
+ "dateRecorded": 1796104783513,
+ "dateCapesChecked": 1796104793592,
+ "roles": [
+  "member"
+ ],
+ "settingsProfiles": {
+  "cloud": {
+   "type": "cloud",
+   "clientName": null,
+   "showAccessories": true,
+   "showLore": true,
+   "showIcons": true,
+   "showOfflineIcons": true,
+   "showSpecialIcons": true,
+   "useModpackIcons": true,
+   "disableRegionalEffectsPrompt": false,
+   "showOnlineActivity": true,
+   "allowVisibilityOptionOverrides": true,
+   "externalCapes": [
+    {
+     "service": "mantle",
+     "enabled": true,
+     "replace": false,
+     "name": "Mantle"
+    },
+    {
+     "service": "skinmc",
+     "enabled": true,
+     "replace": false,
+     "name": "SkinMC"
+    },
+    {
+     "service": "minecraft-capes",
+     "enabled": true,
+     "replace": true,
+     "name": "MinecraftCapes"
+    },
+    {
+     "service": "poly-plus",
+     "enabled": true,
+     "replace": false,
+     "name": "Poly Plus"
+    },
+    {
+     "service": "cloaks-plus",
+     "enabled": true,
+     "replace": false,
+     "name": "Cloaks+"
+    },
+    {
+     "service": "labymod",
+     "enabled": true,
+     "replace": false,
+     "name": "LabyMod"
+    },
+    {
+     "service": "optifine",
+     "enabled": true,
+     "replace": false,
+     "name": "OptiFine"
+    },
+    {
+     "service": "official",
+     "enabled": true,
+     "replace": false,
+     "name": "Official"
+    }
+   ]
+  },
+  "local": {
+   "type": "local",
+   "clientName": null,
+   "showAccessories": true,
+   "showLore": true,
+   "showIcons": true,
+   "showOfflineIcons": true,
+   "showSpecialIcons": true,
+   "useModpackIcons": true,
+   "disableRegionalEffectsPrompt": false,
+   "showOnlineActivity": true,
+   "allowVisibilityOptionOverrides": true,
+   "externalCapes": [
+    {
+     "service": "mantle",
+     "enabled": true,
+     "replace": false,
+     "name": "Mantle"
+    },
+    {
+     "service": "skinmc",
+     "enabled": true,
+     "replace": false,
+     "name": "SkinMC"
+    },
+    {
+     "service": "minecraft-capes",
+     "enabled": true,
+     "replace": true,
+     "name": "MinecraftCapes"
+    },
+    {
+     "service": "poly-plus",
+     "enabled": true,
+     "replace": false,
+     "name": "Poly Plus"
+    },
+    {
+     "service": "cloaks-plus",
+     "enabled": true,
+     "replace": false,
+     "name": "Cloaks+"
+    },
+    {
+     "service": "labymod",
+     "enabled": true,
+     "replace": false,
+     "name": "LabyMod"
+    },
+    {
+     "service": "optifine",
+     "enabled": true,
+     "replace": false,
+     "name": "OptiFine"
+    },
+    {
+     "service": "official",
+     "enabled": true,
+     "replace": false,
+     "name": "Official"
+    }
+   ]
+  }
+ },
+ "lore": null,
+ "online": true,
+ "prefix": null,
+ "suffix": null,
+ "upsideDown": false
+}
