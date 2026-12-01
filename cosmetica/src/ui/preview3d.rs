@@ -90,7 +90,7 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, view: GuiEntityVi
     }
     let m = preview_raster::matrix(&pv, capture.body_yaw, turned.tilt, capture.height);
 
-    let (uploaded, written) = {
+    let uploaded = {
         let mut st = state();
         st.pixels.resize(w as usize * h as usize * 4, 0);
         st.depth.resize(w as usize * h as usize, 0.0);
@@ -110,37 +110,18 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, view: GuiEntityVi
             // Nothing of this capture is in the box: keep the previous image off the screen.
             st.pending = None;
             gui_capture::mark_drawn(capture.seq);
-            debug_line(&format!(
-                "no fragments: quads={} occluders={} box={}x{} scale={scale} yaw={} tilt={} height={}",
-                capture.quads.len(),
-                capture.occluders.len(),
-                w,
-                h,
-                capture.body_yaw,
-                turned.tilt,
-                capture.height
-            ));
             return false;
         }
         let hash = hash_pixels(&st.pixels);
         st.pending = Some((w, h, hash));
-        (st.uploaded, written)
+        st.uploaded
     };
     gui_capture::mark_drawn(capture.seq);
-    debug_line(&format!(
-        "quads={} occluders={} written={written} box={w}x{h} scale={scale} yaw={} tilt={} height={} uploaded={:?}",
-        capture.quads.len(),
-        capture.occluders.len(),
-        capture.body_yaw,
-        turned.tilt,
-        capture.height,
-        uploaded
-    ));
     // The texture is uploaded on the next client tick; until then the previous one is drawn.
     if uploaded != Some((w, h)) {
         return false;
     }
-    draw.draw_gui(&mut |canvas| {
+    let result = draw.draw_gui(&mut |canvas| {
         canvas.texture(
             &texture_id(),
             [x0, y0, x1 - x0, y1 - y0],
@@ -151,57 +132,60 @@ pub fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, view: GuiEntityVi
             ),
             0xFFFF_FFFF,
         )
-    })
-    .is_ok()
-}
-
-/// `COSMETICA_DEBUG_PREVIEW=<file>`: append a line every twentieth preview (the launcher swallows
-/// stderr). Inert unless set.
-fn debug_line(line: &str) {
-    use std::io::Write;
-    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let Some(path) = std::env::var_os("COSMETICA_DEBUG_PREVIEW").filter(|v| !v.is_empty()) else {
-        return;
-    };
-    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if n % 20 != 0 && !line.starts_with("no fragments") {
-        return;
+    });
+    if result.is_err() {
+        // The GPU texture is gone (a device loss, a reload): forget the upload so the next tick
+        // re-creates it instead of blitting a dead id for the rest of the session.
+        let mut st = state();
+        st.uploaded = None;
+        st.gpu_hash = 0;
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "cosmetica preview: {line}");
-    }
+    result.is_ok()
 }
 
 /// Upload what the last preview draw rasterised, if anything: called from `client_tick_post`,
 /// where the host is mutable.
+///
+/// The state lock is not held across the host calls: creating or updating a dynamic texture
+/// borrows the host and must not make a draw callback wait on this module's mutex.
 pub fn pump(host: &mut dyn ClientHost) {
-    let mut st = state();
-    let Some((w, h, hash)) = st.pending.take() else { return };
-    if st.pixels.len() < w as usize * h as usize * 4 {
-        return;
-    }
+    let (w, h, hash, pixels) = {
+        let mut st = state();
+        let Some((w, h, hash)) = st.pending.take() else { return };
+        if st.pixels.len() < w as usize * h as usize * 4 {
+            return;
+        }
+        let unchanged = st.uploaded == Some((w, h)) && st.gpu_hash == hash;
+        if unchanged {
+            return;
+        }
+        // Copy under the lock, upload outside it.
+        (w, h, hash, st.pixels.clone())
+    };
     let id = texture_id();
-    let unchanged = st.uploaded == Some((w, h)) && st.gpu_hash == hash;
-    if !unchanged {
-        let result = match host.create_dynamic_texture(&id, w, h, &st.pixels) {
-            Ok(()) => Ok(()),
-            // The id is ours already: `update` re-makes it under the same id, at a new size too.
-            Err(mod_api::DynamicTextureError::NameTaken) => {
-                host.update_dynamic_texture(&id, w, h, &st.pixels)
-            }
-            Err(e) => Err(e),
-        };
-        match result {
-            Ok(()) => {
-                st.uploaded = Some((w, h));
-                st.gpu_hash = hash;
-            }
-            Err(mod_api::DynamicTextureError::Unknown) => {
-                // The device was lost: make it again on the next tick.
-                st.uploaded = None;
+    let result = match host.create_dynamic_texture(&id, w, h, &pixels) {
+        Ok(()) => Ok(()),
+        // The id is ours already: `update` re-makes it under the same id, at a new size too.
+        Err(mod_api::DynamicTextureError::NameTaken) => {
+            host.update_dynamic_texture(&id, w, h, &pixels)
+        }
+        Err(e) => Err(e),
+    };
+    let mut st = state();
+    match result {
+        Ok(()) => {
+            st.uploaded = Some((w, h));
+            st.gpu_hash = hash;
+        }
+        Err(mod_api::DynamicTextureError::Unknown) => {
+            // The device was lost: make it again on the next tick.
+            st.uploaded = None;
+            if st.pending.is_none() {
                 st.pending = Some((w, h, hash));
             }
-            Err(_) => {
+        }
+        Err(_) => {
+            if st.pending.is_none() {
                 st.pending = Some((w, h, hash));
             }
         }

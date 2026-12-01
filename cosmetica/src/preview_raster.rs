@@ -245,8 +245,8 @@ fn raster_quad(c: &[Vert; 4], tex: Option<(&Tex<'_>, f32, bool)>, buf: &mut Buf<
     }
     let x0 = (min_x.floor() as i64).max(0);
     let y0 = (min_y.floor() as i64).max(0);
-    let x1 = ((max_x.ceil() as i64) + 1).min(buf.width as i64);
-    let y1 = ((max_y.ceil() as i64) + 1).min(buf.height as i64);
+    let x1 = ((max_x.ceil() as i64).saturating_add(1)).min(buf.width as i64);
+    let y1 = ((max_y.ceil() as i64).saturating_add(1)).min(buf.height as i64);
     if x1 <= x0 || y1 <= y0 {
         return 0;
     }
@@ -276,8 +276,10 @@ fn raster_quad(c: &[Vert; 4], tex: Option<(&Tex<'_>, f32, bool)>, buf: &mut Buf<
                             let v = base.v + s * dv1 + t * dv3;
                             let texel = tex.at(u, v);
                             let alpha = texel[3];
-                            // Alpha cutout < 0.1, as the entity cutout render type tests it.
-                            if alpha >= 26 {
+                            // A cutout quad discards texels below the 0.1 alpha test, as the entity
+                            // cutout render type does. A translucent quad (cape, elytra) blends:
+                            // only a fully clear texel is skipped, so partial alpha still shows.
+                            if (!blend && alpha >= 26) || (blend && alpha > 0) {
                                 let src = [
                                     (f32::from(texel[0]) * shade) as u8,
                                     (f32::from(texel[1]) * shade) as u8,

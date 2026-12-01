@@ -370,6 +370,10 @@ pub fn box_faces(min: [f32; 3], max: [f32; 3]) -> [[[f32; 3]; 4]; 6] {
 /// Depth-only faces of the player's body, in the layer frame, posed by `body`'s part chain under
 /// `root` (the model-root matrix). Nothing when the chain is missing (a mod's renderer replaced
 /// the model).
+///
+/// [`part_boxes`] are vanilla `createMesh` texels and the part chain is in blocks, so each corner
+/// is divided by 16 before the pose (vanilla's cube vertices are `/16` too). Without that the
+/// occluders come out sixteen times too large and, being nearer, hide every cosmetic fragment.
 pub fn occluders(body: &dyn FrameModel, slim: bool, root: &Mat4) -> Vec<[[f32; 3]; 4]> {
     let mut out = Vec::with_capacity(36);
     for (name, min, max) in part_boxes(slim) {
@@ -379,7 +383,7 @@ pub fn occluders(body: &dyn FrameModel, slim: bool, root: &Mat4) -> Vec<[[f32; 3
         }
         let m = mat_mul(root, &x.m);
         for face in box_faces(min, max) {
-            out.push(face.map(|p| transform_point(&m, &p)));
+            out.push(face.map(|p| transform_point(&m, &[p[0] / 16.0, p[1] / 16.0, p[2] / 16.0])));
         }
     }
     out
@@ -521,6 +525,42 @@ mod tests {
         // The lift is applied before the flip's scale, so the feet land above and in front.
         let p = x.point([0.0, 0.0, 0.0]);
         assert!(close(p, [0.0, 0.3, 0.407_187_5]), "{p:?}");
+    }
+
+    #[test]
+    fn occluders_are_in_blocks_not_texels() {
+        /// A body with only a head, at the origin: enough to check the depth boxes' scale.
+        struct HeadOnly {
+            pose: [f32; 9],
+        }
+        impl FrameModel for HeadOnly {
+            fn root(&self) -> mod_api::FrameModelPart<'_> {
+                self.part_at(0).expect("head")
+            }
+            fn part(&self, name: &str) -> Option<mod_api::FrameModelPart<'_>> {
+                (name == "head").then(|| self.part_at(0).expect("head"))
+            }
+            fn part_at(&self, index: usize) -> Option<mod_api::FrameModelPart<'_>> {
+                (index == 0).then(|| {
+                    mod_api::__private::frame_model_part(0, "head", None, None, None, &self.pose, true)
+                })
+            }
+        }
+        let body = HeadOnly { pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0] };
+        let faces = occluders(&body, false, &IDENTITY);
+        // Vanilla's head cube is 8x8x8 texels: half a block each way, not eight blocks.
+        assert_eq!(faces.len(), 6);
+        for face in &faces {
+            for p in face {
+                for c in p {
+                    assert!(c.abs() <= 0.5 + 1e-4, "corner {p:?} outside the half-block head");
+                }
+            }
+        }
+        let ys: Vec<f32> = faces.iter().flatten().map(|p| p[1]).collect();
+        let lo = ys.iter().copied().fold(f32::INFINITY, f32::min);
+        let hi = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!((hi - lo - 0.5).abs() < 1e-4, "head height {lo}..{hi}");
     }
 
     #[test]

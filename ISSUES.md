@@ -5,10 +5,16 @@ happens, where the code is, and what "fixed" means. Update the status line when 
 
 ---
 
-## 1. Cosmetics don't render on the player shown inside the menus  — OPEN
+## 1. Cosmetics don't render on the player shown inside the menus  — FIXED (verified in game)
 
-**Status:** fix in progress (`gui-preview` worktree / branch); the menus currently draw the plain
-player, no accessories/cape/elytra.
+**Status:** fixed on branch `issues` (the commit that follows `89c3b28`): the software overlay draws
+the captured cosmetics over Home, Browse, Wardrobe's "Choose an Outfit Slot" and Style Nametag.
+Verified on Xvnc :23 signed in as Azael_Nya: cape, tail and cat ears on the correct parts in Home
+(front/back/side), a selected cape previewed in Browse, ears in Style, a clean vanilla inventory
+doll, and the overlay survives a window resize.
+The capture chain was fine; the depth-only occluders were posed from vanilla texel boxes without
+the `/16` cube scale, so they were 16x too big, sat "nearer" than every cosmetic face and the
+rasteriser wrote 0 fragments.
 
 **What you see:** open Cosmetica with Right Shift (or browse in Browse, or pick an outfit in
 Wardrobe). The 3D preview shows your skin but not your Cosmetica items, and selecting a cape in

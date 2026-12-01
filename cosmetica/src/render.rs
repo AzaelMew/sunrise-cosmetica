@@ -376,9 +376,12 @@ impl EntityRenderLayer for CosmeticsLayer {
         // dynamic textures would come out as garbage there: draw the stock layers, and hand the
         // cosmetics to the menu's own CPU overlay (`ui::preview3d`) instead of submitting quads.
         if store::try_store().is_some_and(|st| !st.entities.contains_key(&entity.id)) {
+            // `CosmeticaSettings.HIDE_VANILLA_CAPES` hides the stock cape here as it does in the
+            // world (the world path reads `plan.cape_hidden_stock`).
+            let hide_stock = store::try_store().is_some_and(|st| st.settings.hide_vanilla_capes);
             if crate::ui::preview_open() {
                 if let Some(capture) = capture_gui_copy(entity, model) {
-                    let stock_cape = !capture.has_cloak;
+                    let stock_cape = !capture.has_cloak && !hide_stock;
                     let stock_wings = !capture.has_elytra;
                     if stock_cape {
                         let _ = stock.draw_stock_layer(StockLayer::Cape);
@@ -390,7 +393,9 @@ impl EntityRenderLayer for CosmeticsLayer {
                     return Ok(());
                 }
             }
-            let _ = stock.draw_stock_layer(StockLayer::Cape);
+            if !hide_stock {
+                let _ = stock.draw_stock_layer(StockLayer::Cape);
+            }
             let _ = stock.draw_stock_layer(StockLayer::Wings);
             return Ok(());
         }
