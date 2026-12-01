@@ -951,7 +951,7 @@ mod tests {
     fn from_outfit_reads_a_real_outfit_fixture() {
         // Live `GET /outfits/70e17329-43aa-4f22-b01c-a9f954fed055` (anonymous, saved).
         let outfit: Outfit =
-            serde_json::from_str(include_str!("../testdata/outfit_with_cape.json"))
+            serde_json::from_str(include_str!("../../testdata/outfit_with_cape.json"))
                 .expect("fixture parses");
         let cosmetics = from_outfit(&outfit);
         assert_eq!(cosmetics.outfit_name.as_deref(), Some("Megumin Costume"));

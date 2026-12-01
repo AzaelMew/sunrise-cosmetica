@@ -761,15 +761,15 @@ mod tests {
 
     fn td(name: &str) -> &'static [u8] {
         match name {
-            "cross" => include_bytes!("../testdata/accessory_cross_16tiles.png"),
-            "anim_thumb" => include_bytes!("../testdata/accessory_animated_thumb.webp"),
-            "still_thumb" => include_bytes!("../testdata/accessory_still_thumb.webp"),
-            "icon" => include_bytes!("../testdata/icon_halo_170.png"),
-            "notch_cape" => include_bytes!("../testdata/cape_external_notch_64x32.png"),
-            "hd_cape" => include_bytes!("../testdata/cape_hd_128x64.png"),
-            "cape_strip" => include_bytes!("../testdata/cape_strip_6frames_128x384.png"),
-            "interlaced_rgba" => include_bytes!("../testdata/png_interlaced_rgba_8x8.png"),
-            "interlaced_palette" => include_bytes!("../testdata/png_interlaced_palette_8x8.png"),
+            "cross" => include_bytes!("../../testdata/accessory_cross_16tiles.png"),
+            "anim_thumb" => include_bytes!("../../testdata/accessory_animated_thumb.webp"),
+            "still_thumb" => include_bytes!("../../testdata/accessory_still_thumb.webp"),
+            "icon" => include_bytes!("../../testdata/icon_halo_170.png"),
+            "notch_cape" => include_bytes!("../../testdata/cape_external_notch_64x32.png"),
+            "hd_cape" => include_bytes!("../../testdata/cape_hd_128x64.png"),
+            "cape_strip" => include_bytes!("../../testdata/cape_strip_6frames_128x384.png"),
+            "interlaced_rgba" => include_bytes!("../../testdata/png_interlaced_rgba_8x8.png"),
+            "interlaced_palette" => include_bytes!("../../testdata/png_interlaced_palette_8x8.png"),
             _ => panic!("unknown fixture {name}"),
         }
     }

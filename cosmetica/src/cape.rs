@@ -1431,7 +1431,7 @@ mod tests {
 
     /// A real Cosmetica cape (OptiFine's, via Notch's entry on `api.cloaks.gg`), fetched once and
     /// kept in `testdata/`: a 64x32 RGBA frame holding both the cape and the elytra layout.
-    const CAPE_PNG: &[u8] = include_bytes!("../testdata/notch-cape.png");
+    const CAPE_PNG: &[u8] = include_bytes!("../../testdata/notch-cape.png");
 
     fn png_header(bytes: &[u8]) -> Option<(u32, u32, u8, u8)> {
         if bytes.len() < 26 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {

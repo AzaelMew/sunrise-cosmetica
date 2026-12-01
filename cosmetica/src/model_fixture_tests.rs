@@ -4,10 +4,10 @@ use super::{
     transform_quads,
 };
 
-const GLASSES: &str = include_str!("../testdata/hat_glasses.json");
-const ROBIN: &str = include_str!("../testdata/buddy_robin_body.json");
-const FLYING_CROSS: &str = include_str!("../testdata/uvrot_flying_cross_body.json");
-const DOLL: &str = include_str!("../testdata/hat_doll_rotations.json");
+const GLASSES: &str = include_str!("../../testdata/hat_glasses.json");
+const ROBIN: &str = include_str!("../../testdata/buddy_robin_body.json");
+const FLYING_CROSS: &str = include_str!("../../testdata/uvrot_flying_cross_body.json");
+const DOLL: &str = include_str!("../../testdata/hat_doll_rotations.json");
 
 fn close(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-5

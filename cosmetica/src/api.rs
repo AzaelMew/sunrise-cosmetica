@@ -1170,12 +1170,12 @@ fn encode_component(s: &str) -> String {
 mod tests {
     use super::*;
 
-    const VALOEGHESE: &str = include_str!("../testdata/valoeghese.json");
-    const NOTCH: &str = include_str!("../testdata/notch.json");
-    const OFFICIAL_CAPE: &str = include_str!("../testdata/official_cape_player.json");
-    const MISSING: &str = include_str!("../testdata/missing_player_404.json");
-    const OUTFIT: &str = include_str!("../testdata/outfit_f0319b44.json");
-    const OUTFIT_WITH_CAPE: &str = include_str!("../testdata/outfit_with_cape.json");
+    const VALOEGHESE: &str = include_str!("../../testdata/valoeghese.json");
+    const NOTCH: &str = include_str!("../../testdata/notch.json");
+    const OFFICIAL_CAPE: &str = include_str!("../../testdata/official_cape_player.json");
+    const MISSING: &str = include_str!("../../testdata/missing_player_404.json");
+    const OUTFIT: &str = include_str!("../../testdata/outfit_f0319b44.json");
+    const OUTFIT_WITH_CAPE: &str = include_str!("../../testdata/outfit_with_cape.json");
 
     #[test]
     fn parses_user_with_outfit() {
