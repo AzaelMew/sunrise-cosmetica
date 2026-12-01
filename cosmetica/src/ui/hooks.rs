@@ -124,7 +124,12 @@ pub fn screen_render_pre(host: &dyn ClientHost, draw: &mut dyn DrawContext, scre
         draw.draw_menu_background(screen.rect, in_world);
     }
     match u.screen {
-        Some(Screen::Settings) => settings_screen::draw(host, draw, screen, &u),
+        Some(Screen::Settings) => {
+            // The screen reads its own state: release the UI lock before drawing (and so the
+            // status line can be read with `try_ui`).
+            drop(u);
+            settings_screen::draw(host, draw, screen);
+        }
         Some(Screen::Wheel) => wheel::draw(draw, screen, &u),
         Some(Screen::Sniper) => sniper::draw(host, draw, screen, &u),
         Some(other) => {
@@ -157,6 +162,7 @@ pub fn screen_mouse_button_pressed_pre(
     let view = ui().screen;
     let consumed = match view {
         Some(Screen::Wheel) => wheel::click(event.screen, event.button),
+        Some(Screen::Settings) => settings_screen::click(_host, event.screen, event.button),
         Some(Screen::Home) => super::home::click(_host, event.screen, event.button),
         Some(Screen::Browse) => super::browse::click(_host, event.screen, event.button),
         Some(Screen::Wardrobe) => super::wardrobe::click(_host, event.screen, event.button),
@@ -177,6 +183,8 @@ pub fn screen_key_pressed_pre(host: &dyn ClientHost, event: &mut ScreenKeyPresse
     }
     let view = ui().screen;
     let consumed = match view {
+        Some(Screen::Wheel) => wheel::key(host, event.key),
+        Some(Screen::Settings) => settings_screen::key(host, event.key),
         Some(Screen::Home) => super::home::key(host, event.key),
         Some(Screen::Browse) => super::browse::key(host, event.key),
         Some(Screen::Wardrobe) => super::wardrobe::key(host, event.key),
@@ -211,6 +219,7 @@ pub fn screen_mouse_scrolled_pre(
     let delta = event.scroll[1];
     let other = match view {
         Some(Screen::Wheel) => None,
+        Some(Screen::Settings) => Some(settings_screen::scroll(event.screen, delta)),
         Some(Screen::Home) => Some(super::home::scroll(event.screen, delta)),
         Some(Screen::Browse) => Some(super::browse::scroll(event.screen, delta)),
         Some(Screen::Wardrobe) => Some(super::wardrobe::scroll(event.screen, delta)),
@@ -269,6 +278,7 @@ pub fn tick(host: &mut dyn ClientHost) {
     sniper::tick();
     let view = ui().screen;
     match view {
+        Some(Screen::Settings) => settings_screen::tick(host),
         Some(Screen::Home) => super::home::tick(host),
         Some(Screen::Browse) => super::browse::tick(host),
         Some(Screen::Wardrobe) => super::wardrobe::tick(host),

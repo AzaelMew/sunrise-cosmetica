@@ -285,12 +285,18 @@ pub fn page_by(delta: i32) {
     u.wheel_page = page;
 }
 
-/// Hold-to-show: close the wheel once its key has been up for two ticks (Java `tick`, hold mode).
+/// Hold-to-show: close the wheel once its key has been up for two ticks (`OutfitWheelScreen.tick`,
+/// hold mode). With `CosmeticaSettings.TOGGLE_OUTFIT_WHEEL` on the wheel stays until Escape or a
+/// chosen outfit's screen closes, as Java's toggle mode.
 ///
 /// The mapping's logical state is cleared when a screen opens (`KeyMapping.releaseAll`), so the
 /// physical state of the current binding is read instead, as Java's `OutfitWheelScreen.isDown` does.
 pub fn tick(host: &mut dyn ClientHost) {
     if ui().screen != Some(Screen::Wheel) || host.mod_screen() != Some(super::MOD_ID) {
+        return;
+    }
+    if crate::store::store().settings.toggle_outfit_wheel {
+        // Toggle mode: the key press opened it, nothing closes it but Escape or a pick.
         return;
     }
     // Read each lock in its own statement: `store()` and `ui()` are different mutexes and the draw
@@ -322,6 +328,24 @@ pub fn tick(host: &mut dyn ClientHost) {
     if held > 1 {
         close(host);
     }
+}
+
+/// Key handling for the wheel (Java `OutfitWheelScreen.keyPressed` / `shouldCloseOnEsc`).
+///
+/// Escape closes the wheel only in toggle mode; in hold mode the key release is what closes it, and
+/// Java's `shouldCloseOnEsc` returns false there, so Escape does nothing. Returning `true` consumes
+/// the key before the screen's own Escape-to-close behaviour.
+pub fn key(_host: &dyn ClientHost, key: &str) -> bool {
+    if key != "key.keyboard.escape" {
+        return false;
+    }
+    escape_is_swallowed(crate::store::store().settings.toggle_outfit_wheel)
+}
+
+/// Whether Escape does nothing: hold mode (`shouldCloseOnEsc` false), i.e. the wheel closes when the
+/// key is released, not on Escape.
+fn escape_is_swallowed(toggle_outfit_wheel: bool) -> bool {
+    !toggle_outfit_wheel
 }
 
 #[cfg(test)]
@@ -366,5 +390,13 @@ mod tests {
         assert_eq!(last_page(SECTORS + 1), 1);
         assert_eq!(page_label(0, 7), "Page 1/2");
         assert_eq!(page_label(1, 12), "Page 2/2");
+    }
+
+    #[test]
+    fn escape_follows_the_java_toggle_setting() {
+        // `shouldCloseOnEsc` returns `TOGGLE_OUTFIT_WHEEL`: toggle mode lets Escape close, hold mode
+        // swallows it because the key release is what closes the wheel.
+        assert!(!escape_is_swallowed(true));
+        assert!(escape_is_swallowed(false));
     }
 }

@@ -103,6 +103,13 @@ pub struct Settings {
     pub show_prefix_suffix: bool,
     pub show_own: bool,
     pub hide_vanilla_capes: bool,
+    /// Java `CosmeticaSettings.TOGGLE_OUTFIT_WHEEL` (`setting.cosmetica.wheel`): the outfit-wheel
+    /// key opens the wheel as a toggle instead of showing it only while held. Off by default, as
+    /// Java's `BooleanSetting("setting.cosmetica.wheel", false, false)`.
+    pub toggle_outfit_wheel: bool,
+    /// Java `CosmeticaSettings.SHOW_OWN_NAMETAG`: whether the own name tag is drawn in third person
+    /// (`NametagRenderer.shouldShowOwnNametag`). On by default.
+    pub show_own_nametag: bool,
     /// Sign in to Cosmetica on start with the stored JWT (`/cosmetica login` sets it). Off until
     /// the user asks; see `session.rs`.
     pub auto_login: bool,
@@ -120,6 +127,8 @@ impl Default for Settings {
             show_prefix_suffix: true,
             show_own: true,
             hide_vanilla_capes: false,
+            toggle_outfit_wheel: false,
+            show_own_nametag: true,
             auto_login: false,
         }
     }
@@ -366,6 +375,28 @@ impl Store {
         let old = Instant::now() - PLAYER_REFRESH;
         for p in self.players.values_mut() {
             p.fetched = old;
+        }
+    }
+
+    /// The Home screen's reload button (`AbstractHomeScreen.createTopButtons`: `lookUpGameProfile`
+    /// for every player whose cosmetics are loaded). Drops every cached player result and queues a
+    /// fresh lookup; the previous look stays on screen until the new one arrives, and the texture
+    /// and model caches are untouched, so nothing is re-downloaded that is still in use.
+    pub fn reload_all(&mut self) {
+        let now = Instant::now();
+        let mut jobs = Vec::new();
+        for (uuid, p) in self.players.iter_mut() {
+            if let Fetch::Ready(c) = &p.cosmetics {
+                p.previous = Some(c.clone());
+            }
+            // `Pending` is what `schedule_players` treats as "a lookup is in flight": only an entry
+            // that is queued here can be left that way, so every one of them gets a job below.
+            p.cosmetics = Fetch::Pending;
+            p.fetched = now;
+            jobs.push((*uuid, p.name.clone()));
+        }
+        for (uuid, name) in jobs {
+            self.submit(Job::Player { uuid, name });
         }
     }
 

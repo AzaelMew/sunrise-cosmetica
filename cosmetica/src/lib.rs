@@ -308,6 +308,15 @@ impl Hooks for Mod {
             return;
         }
         let Some(st) = store::try_store() else { return };
+        // `CosmeticaSettings.SHOW_OWN_NAMETAG`: `NametagRenderer.shouldShowOwnNametag` hides the own
+        // name tag in third person (`mixin/nametags/LivingEntityRendererMixin.java:36-46` returns
+        // null as the camera entity). Vanilla never draws it in first person.
+        if !st.settings.show_own_nametag
+            && st.entities.get(&event.entity_id).is_some_and(|info| info.local)
+        {
+            event.visible = false;
+            return;
+        }
         if !st.settings.show_prefix_suffix {
             return;
         }
