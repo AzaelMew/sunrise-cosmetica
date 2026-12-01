@@ -81,6 +81,11 @@ pub fn screen_init_post(host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'
         match ui().screen {
             Some(Screen::Settings) => settings_screen::init_widgets(host, event.screen, event.widgets),
             Some(Screen::Sniper) => sniper::init_widgets(host, event.screen, event.widgets),
+            Some(Screen::Home) => super::home::init_widgets(host, event.screen, event.widgets),
+            Some(Screen::Browse) => super::browse::init_widgets(host, event.screen, event.widgets),
+            Some(Screen::Wardrobe) => super::wardrobe::init_widgets(host, event.screen, event.widgets),
+            Some(Screen::StyleNametag) => super::style::init_widgets(host, event.screen, event.widgets),
+            Some(Screen::ExternalCapes) => super::capes::init_widgets(host, event.screen, event.widgets),
             // The wheel is drawn and hit-tested as a wheel (Java draws it with a canvas too).
             Some(Screen::Wheel) | None => {}
         }
@@ -97,7 +102,7 @@ fn add_menu_button(screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
     let [x, y, w, h] = screen.rect;
     let rect = [x + w - 112.0, y + h - 26.0, 104.0, 20.0];
     widgets.add_button(Button::new(rect, Text::literal("Cosmetica..."), |_state, host| {
-        open(host, Screen::Settings);
+        open(host, Screen::Home);
     }));
 }
 
@@ -113,6 +118,18 @@ pub fn screen_render_pre(host: &dyn ClientHost, draw: &mut dyn DrawContext, scre
         Some(Screen::Settings) => settings_screen::draw(host, draw, screen, &u),
         Some(Screen::Wheel) => wheel::draw(draw, screen, &u),
         Some(Screen::Sniper) => sniper::draw(host, draw, screen, &u),
+        Some(other) => {
+            // The new views keep their own state: release the UI lock before drawing.
+            drop(u);
+            match other {
+                Screen::Home => super::home::draw(host, draw, screen),
+                Screen::Browse => super::browse::draw(host, draw, screen),
+                Screen::Wardrobe => super::wardrobe::draw(host, draw, screen),
+                Screen::StyleNametag => super::style::draw(host, draw, screen),
+                Screen::ExternalCapes => super::capes::draw(host, draw, screen),
+                _ => {}
+            }
+        }
         None => {}
     }
     Flow::Continue
@@ -128,7 +145,37 @@ pub fn screen_mouse_button_pressed_pre(
     if event.screen.mod_screen != Some(MOD_ID) {
         return Flow::Continue;
     }
-    if ui().screen == Some(Screen::Wheel) && wheel::click(event.screen, event.button) {
+    let view = ui().screen;
+    let consumed = match view {
+        Some(Screen::Wheel) => wheel::click(event.screen, event.button),
+        Some(Screen::Home) => super::home::click(_host, event.screen, event.button),
+        Some(Screen::Browse) => super::browse::click(_host, event.screen, event.button),
+        Some(Screen::Wardrobe) => super::wardrobe::click(_host, event.screen, event.button),
+        Some(Screen::StyleNametag) => super::style::click(_host, event.screen, event.button),
+        Some(Screen::ExternalCapes) => super::capes::click(_host, event.screen, event.button),
+        _ => false,
+    };
+    if consumed {
+        event.cancelled = true;
+    }
+    Flow::Continue
+}
+
+/// `screen_key_pressed_pre`: keys for the views that take them (search fields, Escape-back).
+pub fn screen_key_pressed_pre(host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
+    if event.screen.mod_screen != Some(MOD_ID) {
+        return Flow::Continue;
+    }
+    let view = ui().screen;
+    let consumed = match view {
+        Some(Screen::Home) => super::home::key(host, event.key),
+        Some(Screen::Browse) => super::browse::key(host, event.key),
+        Some(Screen::Wardrobe) => super::wardrobe::key(host, event.key),
+        Some(Screen::StyleNametag) => super::style::key(host, event.key),
+        Some(Screen::ExternalCapes) => super::capes::key(host, event.key),
+        _ => false,
+    };
+    if consumed {
         event.cancelled = true;
     }
     Flow::Continue
@@ -139,10 +186,26 @@ pub fn screen_mouse_scrolled_pre(
     _host: &dyn ClientHost,
     event: &mut ScreenMouseScrolledPreEvent<'_>,
 ) -> Flow {
-    if event.screen.mod_screen != Some(MOD_ID) || ui().screen != Some(Screen::Wheel) {
+    if event.screen.mod_screen != Some(MOD_ID) {
         return Flow::Continue;
     }
+    let view = ui().screen;
     let delta = event.scroll[1];
+    let other = match view {
+        Some(Screen::Wheel) => None,
+        Some(Screen::Home) => Some(super::home::scroll(event.screen, delta)),
+        Some(Screen::Browse) => Some(super::browse::scroll(event.screen, delta)),
+        Some(Screen::Wardrobe) => Some(super::wardrobe::scroll(event.screen, delta)),
+        Some(Screen::StyleNametag) => Some(super::style::scroll(event.screen, delta)),
+        Some(Screen::ExternalCapes) => Some(super::capes::scroll(event.screen, delta)),
+        _ => return Flow::Continue,
+    };
+    if let Some(consumed) = other {
+        if consumed {
+            event.cancelled = true;
+        }
+        return Flow::Continue;
+    }
     if delta != 0.0 {
         wheel::page_by(if delta > 0.0 { -1 } else { 1 });
         event.cancelled = true;
@@ -171,6 +234,15 @@ pub fn tick(host: &mut dyn ClientHost) {
     poll_keys(host);
     wheel::tick(host);
     sniper::tick();
+    let view = ui().screen;
+    match view {
+        Some(Screen::Home) => super::home::tick(host),
+        Some(Screen::Browse) => super::browse::tick(host),
+        Some(Screen::Wardrobe) => super::wardrobe::tick(host),
+        Some(Screen::StyleNametag) => super::style::tick(host),
+        Some(Screen::ExternalCapes) => super::capes::tick(host),
+        _ => {}
+    }
 }
 
 fn poll_keys(host: &mut dyn ClientHost) {
@@ -185,7 +257,7 @@ fn poll_keys(host: &mut dyn ClientHost) {
             if open_menu {
                 close(host);
             } else if host.mod_screen().is_none() {
-                open(host, Screen::Settings);
+                open(host, Screen::Home);
             }
         }
     }

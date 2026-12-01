@@ -13,8 +13,14 @@
 //! [`Ui::results`]; `pump` applies those on the client thread from `client_tick_post`. No worker takes
 //! the store lock while it is doing I/O, and the store is never locked while the UI lock is held.
 
+pub mod account;
+pub mod browse;
+pub mod capes;
+pub mod home;
 pub mod hooks;
 pub mod settings_screen;
+pub mod style;
+pub mod wardrobe;
 pub mod sniper;
 pub mod tex;
 pub mod wheel;
@@ -34,6 +40,11 @@ pub enum Screen {
     Settings,
     Wheel,
     Sniper,
+    Home,
+    Browse,
+    Wardrobe,
+    StyleNametag,
+    ExternalCapes,
 }
 
 /// A value fetched from the API, as the UI sees it.
@@ -78,6 +89,27 @@ pub enum Outcome {
     Copied { what: String, result: Result<Outfit, String> },
     /// The public/usable flags of one outfit (`Api::outfit`), for the sniper's copy rule.
     OutfitMeta { id: String, result: Result<Option<Outfit>, String> },
+    /// Anything else: a closure the client thread runs (see [`run_job`]).
+    Apply(Box<dyn FnOnce(&mut dyn ClientHost) + Send>),
+}
+
+/// Run `work` on a worker thread with an [`Api`] (signed in when a JWT is present), then `done` with
+/// its result on the client thread in the next tick. Never call this while holding a lock `done` takes.
+pub fn run_job<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce(&Api) -> T + Send + 'static,
+    done: impl FnOnce(&mut dyn ClientHost, T) + Send + 'static,
+) {
+    let jwt = jwt();
+    spawn(name, move || {
+        let value = work(&api(jwt));
+        Outcome::Apply(Box::new(move |host| done(host, value)))
+    });
+}
+
+/// One readable line for an API error (public for the views).
+pub fn describe_error(e: &api::ApiError) -> String {
+    describe(e)
 }
 
 /// The player the sniper is looking at.
@@ -185,6 +217,11 @@ pub fn open(host: &mut dyn ClientHost, kind: Screen) {
         Screen::Wheel => request_outfits(false),
         Screen::Sniper => request_snipe_meta(),
         Screen::Settings => {}
+        Screen::Home => home::on_open(host),
+        Screen::Browse => browse::on_open(host),
+        Screen::Wardrobe => wardrobe::on_open(host),
+        Screen::StyleNametag => style::on_open(host),
+        Screen::ExternalCapes => capes::on_open(host),
     }
 }
 
@@ -351,6 +388,7 @@ pub fn pump(host: &mut dyn ClientHost) {
                 }
                 Err(e) => ui().say(host, format!("Could not copy the outfit: {e}"), true),
             },
+            Outcome::Apply(f) => f(host),
             Outcome::OutfitMeta { id, result } => {
                 let mut u = ui();
                 if let Some(target) = u.snipe.as_mut() {
