@@ -29,7 +29,9 @@ Pure modules (no `mod_api` import; unit-tested with plain `cargo test`):
 | `cape.rs` | worker D | cape + elytra geometry and cape physics (vanilla 26.3 math) |
 
 Engine-facing modules (integrator): `lib.rs` (Hooks), `store.rs` (per-player state, worker pool, uploads,
-disk cache), `render.rs` (layer), `nametag.rs`, `ui/*`, `auth.rs`.
+disk cache), `render.rs` (layer), `nametag.rs`, `ui/*`, `auth.rs` (the login handshake), `live.rs` (the
+Africa websocket), `session.rs` (the opt-in sign-in state machine, JWT persistence, live event pump) and
+`mixins/session_offer.rs` (hands `sunrise_client::auth::current()` to `session::offer` once per frame).
 
 ## Shared geometry conventions (all pure modules)
 

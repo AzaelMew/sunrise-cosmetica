@@ -3,13 +3,16 @@
 //! lore and name prefixes/suffixes on players.
 
 mod api;
+mod auth;
 mod cape;
 mod cosmetics;
 pub mod equipment;
 mod image;
+mod live;
 mod model;
 mod nametag;
 mod render;
+pub mod session;
 mod settings;
 mod store;
 
@@ -315,6 +318,8 @@ impl Hooks for Mod {
         }
         ensure_background(host);
         read_entities(host);
+        session::restore(host);
+        session::pump(host);
         apply_results(host);
         if store().tick % 20 == 0 {
             refresh_render_types(host);
