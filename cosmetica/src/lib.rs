@@ -11,6 +11,7 @@ mod nametag;
 mod render;
 mod settings;
 mod store;
+mod ui;
 
 
 use mod_api::*;
@@ -214,6 +215,11 @@ fn read_entities(host: &mut dyn ClientHost) {
 
 /// Release textures nobody references (every ~30 s).
 fn gc_textures(host: &mut dyn ClientHost) {
+    // The wheel and the sniper draw outfit thumbnails and nametag icons straight from the texture
+    // store; those are not referenced by any player, so a pass would blink them out mid-view.
+    if ui::is_open() {
+        return;
+    }
     let mut st = store();
     if st.tick % 600 != 0 {
         return;
@@ -294,6 +300,11 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
+    fn register(&self, r: &mut dyn Registrar, _context: &RegistrationContext) {
+        ui::hooks::register_keys(r);
+        ui::hooks::register_config_screen(r);
+    }
+
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
         {
             let mut st = store();
@@ -312,6 +323,35 @@ impl Hooks for Mod {
         }
         store().schedule_players(Instant::now());
         gc_textures(host);
+        ui::hooks::tick(host);
+    }
+
+    fn screen_init_post(&self, host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+        ui::hooks::screen_init_post(host, event);
+    }
+
+    fn screen_closing(&self, _host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
+        ui::hooks::screen_closing(event);
+    }
+
+    fn screen_render_pre(&self, host: &dyn ClientHost, event: &mut ScreenRenderPreEvent<'_>) -> Flow {
+        ui::hooks::screen_render_pre(host, event.draw, event.screen)
+    }
+
+    fn screen_mouse_button_pressed_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseButtonPressedPreEvent<'_>,
+    ) -> Flow {
+        ui::hooks::screen_mouse_button_pressed_pre(host, event)
+    }
+
+    fn screen_mouse_scrolled_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseScrolledPreEvent<'_>,
+    ) -> Flow {
+        ui::hooks::screen_mouse_scrolled_pre(host, event)
     }
 
     fn client_player_logging_out(&self, _host: &mut dyn ClientHost, _event: &mut ClientPlayerLoggingOutEvent) {
