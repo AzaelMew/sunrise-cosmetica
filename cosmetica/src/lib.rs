@@ -374,6 +374,12 @@ impl Hooks for Mod {
         }
         store().schedule_players(Instant::now());
         gc_textures(host);
+        // A client hears entity removals only as an untargeted list: forget the cape chase state
+        // of entities nothing has drawn for a while, so a long session's map stays bounded.
+        let now = store().tick;
+        if now % 600 == 0 {
+            render::prune_motions(now);
+        }
         // A preview is drawn only while its screen is open; the layer captures for it then.
         ui::preview_wanted(false);
         ui::hooks::tick(host);

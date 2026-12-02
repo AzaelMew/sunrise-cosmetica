@@ -255,6 +255,9 @@ pub struct CapeMotion {
     bob_o: f32,
     /// The whole tick last stepped (`age` without the partial tick).
     last_tick: i64,
+    /// The client tick this state was last drawn at, for [`crate::render`]'s pruning of
+    /// entities that have gone away.
+    seen: u64,
     /// Whether the first `update` has placed the trail; vanilla starts it at the player.
     primed: bool,
 }
@@ -270,6 +273,7 @@ impl Default for CapeMotion {
             bob: 0.0,
             bob_o: 0.0,
             last_tick: 0,
+            seen: 0,
             primed: false,
         }
     }
@@ -299,34 +303,66 @@ impl CapeMotion {
     ///   tick is fed this frame's interpolated position (at most one tick of lag), and
     /// * the per-tick walked distance is this frame's displacement divided by the ticks elapsed
     ///   (exact at a steady 20 Hz frame rate).
+    ///
+    /// # Age discontinuities
+    ///
+    /// `age` is the entity's own lifetime (`Mob.age`: `Entity.baseTick`'s counter), which the
+    /// client restarts at 0 when it re-creates the entity: a remote player who leaves tracking
+    /// range and comes back, respawns, or is re-added with the same network id arrives with an
+    /// age below what this state last saw. Ages also jump by more than [`MAX_STEPS_PER_UPDATE`]
+    /// after a stall. Either way the old trail is meaningless — it belongs to another stretch of
+    /// time (or another entity) — so the state re-primes instead of chasing, or `elapsed` would
+    /// stay <= 0 for as long as the previous lifetime and a stationary player would keep a frozen
+    /// world-space offset that the body turn swings into a plank (`pose` `lean` up to 150).
     pub fn update(&mut self, position: [f64; 3], age_ticks: f32) {
         if !position.iter().all(|c| c.is_finite()) || !age_ticks.is_finite() {
             return;
         }
         if !self.primed {
-            self.primed = true;
-            self.cloak = position;
-            self.cloak_o = position;
-            self.walk_dist = 0.0;
-            self.walk_dist_o = 0.0;
-            self.bob = 0.0;
-            self.bob_o = 0.0;
-            self.last_tick = Self::tick_of(age_ticks);
-            self.position = position;
+            self.prime(position, Self::tick_of(age_ticks));
             return;
         }
         let tick = Self::tick_of(age_ticks);
+        if tick < self.last_tick || tick - self.last_tick > MAX_STEPS_PER_UPDATE {
+            self.prime(position, tick);
+            return;
+        }
         let elapsed = tick - self.last_tick;
         if elapsed > 0 {
             let dx = position[0] - self.position[0];
             let dz = position[2] - self.position[2];
             let per_tick = ((dx * dx + dz * dz).sqrt() / elapsed as f64) as f32;
-            for _ in 0..elapsed.min(MAX_STEPS_PER_UPDATE) {
+            for _ in 0..elapsed {
                 self.step(per_tick, position);
             }
             self.last_tick = tick;
         }
         self.position = position;
+    }
+
+    /// Place the trail on the player and forget everything the previous stretch accumulated:
+    /// vanilla's state for a player it has just seen, and the discontinuity case above.
+    fn prime(&mut self, position: [f64; 3], tick: i64) {
+        self.primed = true;
+        self.cloak = position;
+        self.cloak_o = position;
+        self.walk_dist = 0.0;
+        self.walk_dist_o = 0.0;
+        self.bob = 0.0;
+        self.bob_o = 0.0;
+        self.last_tick = tick;
+        self.position = position;
+    }
+
+    /// Note that this state was drawn at client tick `tick`. A client is told no per-entity
+    /// removal, so the draw is the only evidence an entity still exists.
+    pub fn mark_seen(&mut self, tick: u64) {
+        self.seen = tick;
+    }
+
+    /// Whether this state has not been drawn since client tick `cutoff`.
+    pub fn is_stale(&self, cutoff: u64) -> bool {
+        self.seen < cutoff
     }
 
     /// One 20 Hz step: `AvatarBob::tick`'s `moveCloak` (`camera.rs:1088-1103`), `add_walked`
@@ -1019,6 +1055,59 @@ mod tests {
     }
 
     // -- cape pose ----------------------------------------------------------------------------
+
+    /// A remote player's entity is re-created with the same network id but `age` back at 0 (it
+    /// left tracking range and came back, respawned, or changed dimension). If the chase were
+    /// keyed only on `last_tick`, `elapsed` would stay <= 0 for as long as the *old* lifetime's
+    /// age and the trail would freeze wherever it was — a constant world-space offset that the
+    /// body turn then swings into a plank (`lean` up to 150 degrees).
+    #[test]
+    fn a_restarted_age_re_primes_the_trail() {
+        let mut motion = CapeMotion::new();
+        motion.update([0.0, 0.0, 0.0], 0.0);
+        for tick in 1..=40 {
+            motion.update([0.0, 0.0, 0.0], tick as f32);
+        }
+        // Five blocks away: not far enough to hit the `step` teleport snap.
+        motion.update([5.0, 0.0, 0.0], 0.0);
+        assert_eq!(motion.cloak(1.0), [5.0, 0.0, 0.0], "the trail must re-prime");
+        // Still winding the age back further, as a slow first second looks.
+        for tick in 0..=20 {
+            motion.update([5.0, 0.0, 0.0], tick as f32);
+            for body in [0.0f32, 90.0, 180.0, 270.0] {
+                let pose = motion.pose(body, 0.0, 0.0, false, 0.5);
+                assert!(
+                    pose.lean.abs() < 0.01 && pose.lean2.abs() < 0.01,
+                    "body {body} at age {tick}: {pose:?}"
+                );
+            }
+        }
+        // The chase still works afterwards: a 0.1-block tick keeps 75% of the gap.
+        motion.update([5.1, 0.0, 0.0], 21.0);
+        assert!((motion.cloak(1.0)[0] - 5.025).abs() < 1.0e-9);
+        assert!((motion.pose(0.0, 0.0, 0.0, false, 1.0).lean2 - 7.5).abs() < 1.0e-4);
+    }
+
+    /// A gap longer than the step cap is a discontinuity (a stall, a re-added entity whose age
+    /// kept rising), not a chase: the trail is put on the player instead of eased from a stale
+    /// spot, which would otherwise leave a permanent lean.
+    #[test]
+    fn a_long_age_gap_re_primes_the_trail() {
+        let mut motion = CapeMotion::new();
+        motion.update([0.0, 0.0, 0.0], 0.0);
+        motion.update([0.0, 0.0, 0.0], 1.0);
+        // The entity appears again at age 100, three blocks away.
+        motion.update([0.0, 0.0, 3.0], 100.0);
+        assert_eq!(motion.cloak(1.0), [0.0, 0.0, 3.0]);
+        assert_eq!(
+            motion.pose(0.0, 0.0, 0.0, false, 1.0),
+            CapePose {
+                flap: 0.0,
+                lean: 0.0,
+                lean2: 0.0
+            }
+        );
+    }
 
     #[test]
     fn standing_still_pose_is_zero() {

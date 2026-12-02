@@ -30,6 +30,21 @@ pub fn clear_motions() {
     }
 }
 
+/// Drop the chase state of entities that have not been drawn for the last [`MOTION_STALE_TICKS`].
+///
+/// A client is told about entity removals only as an untargeted list, and no hook carries it, so
+/// the draw is the only evidence an entity still exists. A re-used network id cannot inherit a
+/// stale trail anyway (its `age` restarts, which re-primes), but a long session should not keep a
+/// state per entity it ever drew.
+pub fn prune_motions(now: u64) {
+    if let Ok(mut m) = motions().lock() {
+        m.retain(|_, motion| !motion.is_stale(now.saturating_sub(MOTION_STALE_TICKS)));
+    }
+}
+
+/// How long a chase state survives without being drawn: 60 s.
+const MOTION_STALE_TICKS: u64 = 1200;
+
 /// Everything one draw needs, copied out of the store so the lock is released before drawing.
 struct Plan {
     info: EntityInfo,
@@ -97,6 +112,24 @@ fn plan(entity: &EntityRenderState) -> Option<Plan> {
         cape_hidden_stock: s.hide_vanilla_capes,
         tick: st.tick,
     })
+}
+
+/// `COSMETICA_DEBUG_CAPE=<path>` (test-only): append one line per drawn cloak — the entity id,
+/// the render state's age, the position and the pose the body turn produced. The chase is driven
+/// by `age`, so this is what shows an age restart (a re-added entity) and the lean that follows
+/// it. Inert unless set.
+fn debug_cape(entity: &EntityRenderState, pose: &cape::CapePose, body_rot: f32) {
+    let Some(path) = std::env::var_os("COSMETICA_DEBUG_CAPE").filter(|v| !v.is_empty()) else {
+        return;
+    };
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(
+            f,
+            "id {} age {:.3} pos {:.3?} body {:.1} lean {:.2} lean2 {:.2} flap {:.2}",
+            entity.id, entity.age, entity.position, body_rot, pose.lean, pose.lean2, pose.flap
+        );
+    }
 }
 
 fn accessory_kind_enabled(s: &store::Settings, a: &AccessoryInstance) -> bool {
@@ -207,6 +240,7 @@ fn capture_gui_copy(
                 let mut m = motions().lock().ok()?;
                 let motion = m.entry(entity.id).or_default();
                 motion.update(entity.position, entity.age);
+                motion.mark_seen(plan.tick);
                 motion.pose_gliding(
                     living.body_rot,
                     living.walk_animation_pos,
@@ -425,6 +459,7 @@ impl EntityRenderLayer for CosmeticsLayer {
                     let mut m = motions().lock().map_err(|e| e.to_string())?;
                     let motion = m.entry(entity.id).or_default();
                     motion.update(entity.position, entity.age);
+                    motion.mark_seen(plan.tick);
                     motion.pose_gliding(
                         living.body_rot,
                         living.walk_animation_pos,
@@ -433,6 +468,7 @@ impl EntityRenderLayer for CosmeticsLayer {
                         entity.partial,
                     )
                 };
+                debug_cape(entity, &pose, living.body_rot);
                 let quads = cape::cape_quads(&pose, crouching, plan.info.chest);
                 let tpf = plan.cosmetics.cloak.as_ref().map_or(1, |c| c.ticks_per_frame);
                 draw.push();
