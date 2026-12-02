@@ -173,9 +173,12 @@ fn ensure_background(host: &mut dyn ClientHost) {
 
 /// Read uuid and equipment for every player drawn since the last tick.
 fn read_entities(host: &mut dyn ClientHost) {
-    let drawn: Vec<(u32, String, bool)> = {
+    let (drawn, previous_velocity): (Vec<(u32, String, bool)>, std::collections::HashMap<u32, [f64; 3]>) = {
         let st = store();
-        st.drawn.iter().map(|(id, (n, l))| (*id, n.clone(), *l)).collect()
+        (
+            st.drawn.iter().map(|(id, (n, l))| (*id, n.clone(), *l)).collect(),
+            st.entities.iter().map(|(id, i)| (*id, i.velocity)).collect(),
+        )
     };
     // A client cannot read a remote player's uuid from its entity; the tab list has it by name.
     let mut by_name: std::collections::HashMap<String, u128> = std::collections::HashMap::new();
@@ -189,6 +192,12 @@ fn read_entities(host: &mut dyn ClientHost) {
     for (id, name, local) in &drawn {
         let Some(&uuid) = by_name.get(name) else { continue };
         let mut info = EntityInfo { uuid, name: name.clone(), local: *local, ..EntityInfo::default() };
+        // No render state carries `Entity.getDeltaMovement`, which vanilla's gliding bank needs:
+        // the client's copy of the entity is at this tick's position and `xo` is where the tick
+        // began, so their difference is the tick's movement. A frame with no handle keeps the
+        // previous tick's (= no movement), so a flicker cannot yank the bank.
+        info.velocity = previous_velocity.get(id).copied().unwrap_or([0.0; 3]);
+        info.previous_velocity = info.velocity;
         // The mixin helpers publish every entity's slots (`equipment.rs`); the API below
         // only knows this window's own player.
         let reported = equipment::get(*id);
@@ -201,18 +210,23 @@ fn read_entities(host: &mut dyn ClientHost) {
             info.parrot_left = eq.parrot_left;
             info.parrot_right = eq.parrot_right;
         }
-        if let Some(e) = host.entity(*id).filter(|_| *local) {
-            let living = LivingRef::new(e);
+        if let Some(e) = host.entity(*id) {
             let h: &dyn Host = &*host;
-            let slot = |slot: EquipmentSlot| -> Option<String> {
-                living.with_equipment(h, slot, |v| v.item()).and_then(|k| k.id(h).map(str::to_owned))
-            };
-            let chest = slot(EquipmentSlot::Chest);
-            info.head = slot(EquipmentSlot::Head).is_some();
-            info.elytra = chest.as_deref().is_some_and(|i| i.ends_with("elytra"));
-            info.chest = chest.is_some();
-            info.legs = slot(EquipmentSlot::Legs).is_some();
-            info.feet = slot(EquipmentSlot::Feet).is_some();
+            if let (Some(now), Some(start)) = (e.position(h), e.previous_position(h)) {
+                info.velocity = std::array::from_fn(|i| now[i] - start[i]);
+            }
+            if *local {
+                let living = LivingRef::new(e);
+                let slot = |slot: EquipmentSlot| -> Option<String> {
+                    living.with_equipment(h, slot, |v| v.item()).and_then(|k| k.id(h).map(str::to_owned))
+                };
+                let chest = slot(EquipmentSlot::Chest);
+                info.head = slot(EquipmentSlot::Head).is_some();
+                info.elytra = chest.as_deref().is_some_and(|i| i.ends_with("elytra"));
+                info.chest = chest.is_some();
+                info.legs = slot(EquipmentSlot::Legs).is_some();
+                info.feet = slot(EquipmentSlot::Feet).is_some();
+            }
         }
         infos.push((*id, info, reported));
     }

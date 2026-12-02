@@ -39,10 +39,11 @@
 //! Everything below is a documented approximation, not a silent guess:
 //!
 //! * `fallFlyTicks` (vanilla's `fallFlyingScale`, which pins the cape's lean while gliding) is
-//!   not in `EntityRenderState`; `LivingRenderState.pose == Pose::FallFlying` is. Pass `1.0` to
-//!   [`CapeMotion::pose_gliding`] for a gliding pose, else `0.0` (see also
-//!   [`CapeMotion::pose`], which is the non-gliding case).
-//! * The velocity the elytra's dive ratio needs is not in the render state either; gliding is
+//!   not in `EntityRenderState`; `LivingRenderState.pose == Pose::FallFlying` is. [`PoseRamp`]
+//!   counts it from `age` and [`glide_scale`] weighs it, so [`CapeMotion::pose_gliding`] gets the
+//!   same ease the body gets; standing is `0.0` (see also [`CapeMotion::pose`]).
+//! * The velocity the elytra's dive ratio needs is not in the render state either (the gliding
+//!   bank's is read from the entity's position and `xo`, see [`glide_bank_deg`]); gliding is
 //!   detectable from the pose only, so [`ElytraMotion::tick`] takes the velocity from a tick
 //!   hook when one is available and otherwise glides at ratio 1.0 (wings fully spread).
 //! * Vanilla's walk distance is `horizontalDistance * 0.6` per tick where the render state only
@@ -227,6 +228,111 @@ pub fn bob_from_walk_speed(walk_speed: f32) -> f32 {
     let bob = walk_speed * 0.25;
     // Java's `Math.min(0.1F, d)`: NaN in, NaN out, no panic.
     if bob > 0.1 { 0.1 } else { bob }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The glide and swim ramps
+// ---------------------------------------------------------------------------------------------
+
+/// Vanilla's `LivingEntityRenderState.fallFlyingScale`: `clamp(ticks² / 100, 0, 1)`, the weight
+/// the whole body's glide tilt grows by over ten ticks (`AvatarRenderer.setupRotations`,
+/// `crates/sunrise-client/src/mobs/render.rs:1206-1212`).
+///
+/// No render state carries `fallFlyTicks`: [`PoseRamp`] counts it from `EntityRenderState.age`,
+/// and the cape's `fallFlyingScale` term takes the same number.
+pub fn glide_scale(ticks: f32) -> f32 {
+    if !ticks.is_finite() || ticks <= 0.0 {
+        return 0.0;
+    }
+    (ticks * ticks / 100.0).min(1.0)
+}
+
+/// `LivingEntity.swimAmount`: `min(ticks * 0.09, 1)` — `updateSwimAmount` adds 0.09 a tick from
+/// 0 and pins at 1 (`crates/sunrise-client/src/mobs.rs:6108-6146`). The engine weights the swim
+/// lie-down by it (`mobs/render.rs:1253-1265`).
+pub fn swim_amount(ticks: f32) -> f32 {
+    if !ticks.is_finite() || ticks <= 0.0 {
+        return 0.0;
+    }
+    (ticks * 0.09).min(1.0)
+}
+
+/// How many ticks an entity has been in a pose the engine ramps into, derived from the frames
+/// because neither `fallFlyTicks` nor `swimAmount` is in a render state.
+///
+/// `EntityRenderState.age` is `ticks lived + partial`, so the tick the pose first showed up in,
+/// floored, is the engine's zero: at `age` 100.4 the count is 0.4, at 101.25 it is 1.25. A draw
+/// sees the pose turn on the frame the engine sees it tick, so the count matches the engine's
+/// `fallFlyTicks + partial` to within the one tick of a just-appeared glide (where the scale is
+/// at most 0.01 either way).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PoseRamp {
+    /// `floor(age)` of the frame the pose first appeared in; `None` while out of the pose.
+    start: Option<f32>,
+}
+
+impl PoseRamp {
+    /// Ticks in the pose at `age`, entering or leaving it as `active` says. 0 out of the pose.
+    pub fn ticks(&mut self, active: bool, age: f32) -> f32 {
+        if !active || !age.is_finite() {
+            self.start = None;
+            return 0.0;
+        }
+        let floor = age.floor();
+        match self.start {
+            // An id whose `age` restarts (a re-added entity) re-primes rather than counting down
+            // to a negative count.
+            Some(start) if floor >= start => age - start,
+            _ => {
+                self.start = Some(floor);
+                age - floor
+            }
+        }
+    }
+}
+
+/// `AvatarRenderer.setupRotations`' gliding bank, in DEGREES: the whole model's turn about its own
+/// vertical axis while gliding into a direction other than the way the head looks
+/// (`crates/sunrise-client/src/mobs/render.rs:1217-1227`: `base *= R_y(sign * acos(|dot|))`, the
+/// dot of the horizontal velocity and the horizontal look direction, the sign from their cross
+/// product).
+///
+/// The engine applies it to the body's base transform, so a cape, an elytra and an accessory drawn
+/// in the layer frame must apply it too: without it they keep the un-banked pose while the body
+/// rolls through them, which shows as the wings splaying away from the back whenever the wearer
+/// turns while gliding.
+///
+/// `previous_velocity`/`velocity` are `Entity.getDeltaMovement` for the last tick and this one
+/// (blocks a tick, read from the entity's position and `xo` — no render state carries them);
+/// `partial` interpolates them exactly as the engine does. A wearer whose horizontal speed or
+/// horizontal look length is ~zero (a vertical dive) banks by 0.
+pub fn glide_bank_deg(
+    yaw_deg: f32,
+    pitch_deg: f32,
+    previous_velocity: [f64; 3],
+    velocity: [f64; 3],
+    partial: f32,
+) -> f32 {
+    if ![yaw_deg, pitch_deg, partial].iter().all(|v| v.is_finite())
+        || !previous_velocity.iter().chain(velocity.iter()).all(|v| v.is_finite())
+    {
+        return 0.0;
+    }
+    let v: [f64; 3] = std::array::from_fn(|i| lerp_d(f64::from(partial), previous_velocity[i], velocity[i]));
+    // `(-Mth.sin(yaw), Mth.cos(yaw))` scaled by `Mth.cos(pitch)`, through the same quantized table
+    // the engine's `jmath` trig uses.
+    let yaw = f64::from(yaw_deg * DEG_TO_RAD);
+    let view_scale = f64::from(vanilla_cos(f64::from(pitch_deg * DEG_TO_RAD)));
+    let look_x = -f64::from(vanilla_sin(yaw)) * view_scale;
+    let look_z = f64::from(vanilla_cos(yaw)) * view_scale;
+    let view_length = look_x * look_x + look_z * look_z;
+    let speed = v[0] * v[0] + v[2] * v[2];
+    if speed <= f64::from(1.0e-5_f32) || view_length <= f64::from(1.0e-5_f32) {
+        return 0.0;
+    }
+    let dot = (v[0] * look_x + v[2] * look_z) / (speed * view_length).sqrt();
+    let sign = (v[0] * look_z - v[2] * look_x).signum();
+    (sign * dot.abs().min(1.0).acos()).to_degrees() as f32
 }
 
 /// Per-entity cape state: vanilla's `ClientAvatarState` cloak chase, driven once per frame.
@@ -1247,6 +1353,107 @@ mod tests {
         assert_eq!(motion.pose_gliding(0.0, 0.0, 0.0, 1.0, 0.0).lean, 0.0);
         // fallFlyingScale 0 is the standing case.
         assert!((motion.pose_gliding(0.0, 0.0, 0.0, 0.0, 0.0).lean - 5.0).abs() < 1.0e-4);
+    }
+
+    // -- the glide and swim ramps ---------------------------------------------------------
+
+    #[test]
+    fn the_glide_tilt_eases_in_over_ten_ticks() {
+        // Engine `AvatarRenderer.setupRotations`: `scale = min(ticks * ticks / 100, 1)` and the
+        // whole body tilts by `scale * (-90 - pitch)`. A player who just started gliding is still
+        // upright; a layer that used the full tilt from its first frame would fly off the body.
+        assert_eq!(glide_scale(0.0), 0.0);
+        assert!((glide_scale(5.0) - 0.25).abs() < 1e-6);
+        assert!((glide_scale(7.5) - 0.5625).abs() < 1e-6);
+        assert_eq!(glide_scale(10.0), 1.0);
+        assert_eq!(glide_scale(20.0), 1.0);
+        // A bad tick count never tilts, and a negative one is clamped to the start.
+        assert_eq!(glide_scale(f32::NAN), 0.0);
+        assert_eq!(glide_scale(-3.0), 0.0);
+    }
+
+    #[test]
+    fn the_swim_amount_ramps_nine_percent_a_tick() {
+        // `LivingEntity.updateSwimAmount`: +0.09 a tick from 0, pinned at 1 (engine
+        // `render.rs:1253-1265` applies `amount * target`).
+        assert_eq!(swim_amount(0.0), 0.0);
+        assert!((swim_amount(1.0) - 0.09).abs() < 1e-6);
+        assert!((swim_amount(5.0) - 0.45).abs() < 1e-6);
+        // Eleven ticks are 0.99: the twelfth pins it at 1.
+        assert!((swim_amount(11.0) - 0.99).abs() < 1e-6);
+        assert_eq!(swim_amount(12.0), 1.0);
+        assert_eq!(swim_amount(40.0), 1.0);
+        assert_eq!(swim_amount(f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn a_pose_ramp_counts_the_ticks_since_the_pose_appeared() {
+        // No render state carries `fallFlyTicks` or `swimAmount`: `age` is ticks lived + partial,
+        // so the tick a pose first appeared in, floored, is the engine's zero.
+        let mut ramp = PoseRamp::default();
+        assert_eq!(ramp.ticks(false, 100.5), 0.0);
+        assert!((ramp.ticks(true, 100.4) - 0.4).abs() < 1e-4);
+        assert!((ramp.ticks(true, 100.9) - 0.9).abs() < 1e-4);
+        assert!((ramp.ticks(true, 101.2) - 1.2).abs() < 1e-4);
+        assert!((ramp.ticks(true, 110.0) - 10.0).abs() < 1e-4);
+        // Leaving the pose and coming back starts the ramp over.
+        assert_eq!(ramp.ticks(false, 111.0), 0.0);
+        assert!((ramp.ticks(true, 115.5) - 0.5).abs() < 1e-4);
+        // An id whose `age` restarts (a re-added entity) re-primes rather than counting down.
+        assert!((ramp.ticks(true, 0.25) - 0.25).abs() < 1e-4);
+        // A frame with no usable age holds the ramp at zero.
+        let mut bad = PoseRamp::default();
+        assert_eq!(bad.ticks(true, f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn a_straight_glide_does_not_bank() {
+        // Facing -x (yaw 90) and moving -x: the flight axis is the look direction.
+        assert!(glide_bank_deg(90.0, 0.0, [-0.5, -0.1, 0.0], [-0.6, -0.1, 0.0], 0.5).abs() < 1e-4);
+        // A vertical dive has no horizontal heading to disagree with.
+        assert_eq!(glide_bank_deg(90.0, 0.0, [0.0, -0.6, 0.0], [0.0, -0.6, 0.0], 0.0), 0.0);
+        // No motion at all.
+        assert_eq!(glide_bank_deg(33.0, 12.0, [0.0; 3], [0.0; 3], 0.5), 0.0);
+    }
+
+    #[test]
+    fn a_glide_across_the_look_direction_banks_a_quarter_turn_each_way() {
+        // Facing +z (yaw 0) but moving +x: the velocity is 90 degrees off the look direction. The
+        // sign follows the cross product, so the two sides bank opposite ways.
+        let east = glide_bank_deg(0.0, 0.0, [0.5, 0.0, 0.0], [0.5, 0.0, 0.0], 0.0);
+        let west = glide_bank_deg(0.0, 0.0, [-0.5, 0.0, 0.0], [-0.5, 0.0, 0.0], 0.0);
+        assert!((east - 90.0).abs() < 1e-3, "{east}");
+        assert!((west + 90.0).abs() < 1e-3, "{west}");
+    }
+
+    #[test]
+    fn the_glide_bank_lerps_the_velocity_with_the_partial_tick() {
+        // Halfway between moving +x and moving -z: a 45 degree bank.
+        let bank = glide_bank_deg(0.0, 0.0, [0.5, 0.0, 0.0], [0.0, 0.0, -0.5], 0.5);
+        assert!((bank.abs() - 45.0).abs() < 1e-3, "{bank}");
+    }
+
+    #[test]
+    fn the_glide_bank_ignores_bad_input() {
+        assert_eq!(glide_bank_deg(f32::NAN, 0.0, [0.5; 3], [0.5; 3], 0.0), 0.0);
+        assert_eq!(glide_bank_deg(0.0, 0.0, [f64::NAN; 3], [0.5; 3], 0.0), 0.0);
+        assert_eq!(glide_bank_deg(0.0, 0.0, [0.5; 3], [0.5; 3], f32::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn the_cape_lean_unpins_as_the_glide_ramps() {
+        // Vanilla's cape lean is `(1 - fallFlyingScale)` of the drift, so a third of the way into
+        // the glide the lean must still be two thirds there: passing the scale instead of a
+        // hard 1.0 from the first frame is what keeps the cloak on the wearer's back.
+        let mut motion = CapeMotion::new();
+        motion.update([0.0; 3], 0.0);
+        motion.update([0.0, 0.0, 0.05], 0.0);
+        let full = motion.pose_gliding(0.0, 0.0, 0.0, 1.0, 0.0).lean;
+        let none = motion.pose(0.0, 0.0, 0.0, false, 0.0).lean;
+        let early = motion.pose_gliding(0.0, 0.0, 0.0, glide_scale(5.0), 0.0).lean;
+        assert_eq!(full, 0.0);
+        assert!((none - 5.0).abs() < 1e-4);
+        assert!((early - 3.75).abs() < 1e-4, "{early}");
     }
 
     #[test]

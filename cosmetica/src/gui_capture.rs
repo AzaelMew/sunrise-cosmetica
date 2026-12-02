@@ -143,21 +143,36 @@ impl Posed for Xform {
 /// The whole-body tilt vanilla's `AvatarRenderer.setupRotations` applies while gliding, swimming
 /// or spinning, in this layer frame (vanilla's turned 180° about Y: its X rotations change sign
 /// and its z translations flip), then the model-root flip and the avatar scale.
+///
+/// The engine ramps the gliding and swimming tilts in (`fallFlyingScale`, `swimAmount`); the
+/// weights are carried here so a layer shown the pose from its first frame follows the body's own
+/// ease instead of jumping to the full lie-down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RootTilt {
     None,
-    FallFlying { x_rot: f32 },
+    FallFlying { x_rot: f32, scale: f32, bank: f32 },
     SpinAttack { x_rot: f32, age: f32 },
-    Swimming { x_rot: f32, in_water: bool },
+    Swimming { x_rot: f32, in_water: bool, amount: f32, visually: bool },
 }
 
 impl RootTilt {
-    /// From a render state's living pose (`render.rs` `enter_model_root`).
-    pub fn of(pose: Pose, x_rot: f32, age: f32, in_water: bool) -> Self {
+    /// From a render state's living pose (`render.rs` `tilt`), with the engine's eased weight:
+    /// `scale` is vanilla's `fallFlyingScale`, `bank` the gliding roll
+    /// ([`crate::cape::glide_bank_deg`]) and `amount` the swim weight ([`crate::cape::swim_amount`]).
+    /// A pose with no ramp (a screen's static copy, a crash-report re-render) passes 1.
+    pub fn weighted(
+        pose: Pose,
+        x_rot: f32,
+        age: f32,
+        in_water: bool,
+        scale: f32,
+        bank: f32,
+        amount: f32,
+    ) -> Self {
         match pose {
-            Pose::FallFlying => Self::FallFlying { x_rot },
+            Pose::FallFlying => Self::FallFlying { x_rot, scale, bank },
             Pose::SpinAttack => Self::SpinAttack { x_rot, age },
-            Pose::Swimming => Self::Swimming { x_rot, in_water },
+            Pose::Swimming => Self::Swimming { x_rot, in_water, amount, visually: true },
             _ => Self::None,
         }
     }
@@ -171,15 +186,34 @@ pub const AVATAR_SCALE: f32 = 0.9375;
 pub fn enter_model_root<T: Posed + ?Sized>(p: &mut T, tilt: RootTilt) {
     match tilt {
         RootTilt::None => {}
-        RootTilt::FallFlying { x_rot } => p.rotate_about([1.0, 0.0, 0.0], 90.0 + x_rot),
+        RootTilt::FallFlying { x_rot, scale, bank } => {
+            // `scale * (-90 - pitch)` in vanilla, whose sign flips in this frame.
+            let degrees = scale.clamp(0.0, 1.0) * (90.0 + x_rot);
+            if degrees != 0.0 {
+                p.rotate_about([1.0, 0.0, 0.0], degrees);
+            }
+            // Vanilla's `base *= R_y(bank)` comes after the glide tilt: the body rolls about its
+            // own flight axis (`mobs/render.rs:1218-1227`). A turn about Y is its own inverse
+            // under the frame's 180° turn, so the engine's angle is used as it stands.
+            if bank != 0.0 {
+                p.rotate_about([0.0, 1.0, 0.0], bank);
+            }
+        }
         RootTilt::SpinAttack { x_rot, age } => {
             p.rotate_about([1.0, 0.0, 0.0], 90.0 + x_rot);
             p.rotate_about([0.0, 1.0, 0.0], age * -75.0);
         }
-        RootTilt::Swimming { x_rot, in_water } => {
+        RootTilt::Swimming { x_rot, in_water, amount, visually } => {
             let target = if in_water { -90.0 - x_rot } else { -90.0 };
-            p.rotate_about([1.0, 0.0, 0.0], -target);
-            p.translate([0.0, -1.0, -0.3]);
+            let degrees = -amount.clamp(0.0, 1.0) * target;
+            if degrees != 0.0 {
+                p.rotate_about([1.0, 0.0, 0.0], degrees);
+            }
+            // The forward drop is `isVisuallySwimming`'s, not the amount's: it goes the moment the
+            // pose does (`mobs/render.rs:1264-1266`).
+            if visually {
+                p.translate([0.0, -1.0, -0.3]);
+            }
         }
     }
     p.scale([AVATAR_SCALE, -AVATAR_SCALE, -AVATAR_SCALE]);
@@ -475,9 +509,9 @@ mod tests {
         use mod_api::BlockEntityDrawContext as Draw;
         for tilt in [
             RootTilt::None,
-            RootTilt::FallFlying { x_rot: 12.5 },
+            RootTilt::FallFlying { x_rot: 12.5, scale: 0.4, bank: 37.0 },
             RootTilt::SpinAttack { x_rot: -3.0, age: 7.5 },
-            RootTilt::Swimming { x_rot: 4.0, in_water: true },
+            RootTilt::Swimming { x_rot: 4.0, in_water: true, amount: 0.6, visually: true },
         ] {
             let mut stack = Recording { m: IDENTITY, stack: Vec::new() };
             {
@@ -520,11 +554,62 @@ mod tests {
     #[test]
     fn swimming_tilt_flips_the_vanilla_sign() {
         let mut x = Xform::new();
-        enter_model_root(&mut x, RootTilt::Swimming { x_rot: 0.0, in_water: false });
+        enter_model_root(&mut x, RootTilt::Swimming { x_rot: 0.0, in_water: false, amount: 1.0, visually: true });
         // vanilla `rotate_x(-90°)` in this frame is a +90° turn about X, then the forward drop.
         // The lift is applied before the flip's scale, so the feet land above and in front.
         let p = x.point([0.0, 0.0, 0.0]);
         assert!(close(p, [0.0, 0.3, 0.407_187_5]), "{p:?}");
+    }
+
+    #[test]
+    fn a_swim_tilt_eases_in_with_the_amount_and_drops_only_while_visually_swimming() {
+        // The engine applies `Rx(amount * target)` and the `(0, -1, 0.3)` drop only while
+        // `isVisuallySwimming`; a layer that used the full lie-down at the first frame (or kept
+        // the drop after leaving the pose) detaches the cosmetics from the body.
+        let probe = [1.0, 2.0, 0.0];
+        let point = |amount: f32, visually: bool| {
+            let mut x = Xform::new();
+            enter_model_root(&mut x, RootTilt::Swimming { x_rot: 0.0, in_water: false, amount, visually });
+            x.point(probe)
+        };
+        let mut none = Xform::new();
+        enter_model_root(&mut none, RootTilt::None);
+        let upright = none.point(probe);
+        // amount 0 is the upright frame.
+        assert!(close(point(0.0, false), upright), "{:?} vs {upright:?}", point(0.0, false));
+        // Half way in the body is half tipped: neither frame.
+        let half = point(0.5, true);
+        let full = point(1.0, true);
+        assert!(!close(half, upright) && !close(half, full), "{half:?} {upright:?} {full:?}");
+        // The drop is `isVisuallySwimming`'s: the same tilt without it is a different frame.
+        let tilt_only = point(1.0, false);
+        assert!(!close(tilt_only, full), "{tilt_only:?} vs {full:?}");
+    }
+
+    #[test]
+    fn a_glide_tilt_scales_with_the_ramp_and_banks_after_it() {
+        // `scale` is vanilla's `fallFlyingScale`: at 0 the body is still upright (the frame of
+        // `RootTilt::None`), at 1 it is the full lie-down. The bank then rolls that frame about
+        // the model's own vertical axis, as the engine's `Ry` after `Rx`.
+        let point = |scale: f32, bank: f32| {
+            let mut x = Xform::new();
+            enter_model_root(&mut x, RootTilt::FallFlying { x_rot: 10.0, scale, bank });
+            x.point([2.0, 3.0, -1.0])
+        };
+        let mut none = Xform::new();
+        enter_model_root(&mut none, RootTilt::None);
+        let upright = none.point([2.0, 3.0, -1.0]);
+        assert!(close(point(0.0, 0.0), upright), "{:?}", point(0.0, 0.0));
+        let full = point(1.0, 0.0);
+        assert!(!close(full, upright));
+        // Half the ramp is between the two.
+        let half = point(0.5, 0.0);
+        assert!((half[2] - (upright[2] + full[2]) / 2.0).abs() < 0.2, "{half:?} {upright:?} {full:?}");
+        // A 37 degree bank moves the frame, and a full turn comes back.
+        let banked = point(1.0, 37.0);
+        assert!((0..3).any(|i| (banked[i] - full[i]).abs() > 1e-3), "{banked:?} vs {full:?}");
+        let full_turn = point(1.0, 360.0);
+        assert!((0..3).all(|i| (full_turn[i] - full[i]).abs() < 1e-3), "{full_turn:?} vs {full:?}");
     }
 
     #[test]
