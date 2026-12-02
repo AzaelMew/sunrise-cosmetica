@@ -39,13 +39,14 @@
 //! Everything below is a documented approximation, not a silent guess:
 //!
 //! * `fallFlyTicks` (vanilla's `fallFlyingScale`, which pins the cape's lean while gliding) is
-//!   not in `EntityRenderState`; `LivingRenderState.pose == Pose::FallFlying` is. [`PoseRamp`]
-//!   counts it from `age` and [`glide_scale`] weighs it, so [`CapeMotion::pose_gliding`] gets the
+//!   not in `EntityRenderState`; [`AvatarAnim`] mirrors it from the tick hook and [`glide_scale`]
+//!   weighs it, so [`CapeMotion::pose_gliding`] gets the
 //!   same ease the body gets; standing is `0.0` (see also [`CapeMotion::pose`]).
-//! * The velocity the elytra's dive ratio needs is not in the render state either (the gliding
-//!   bank's is read from the entity's position and `xo`, see [`glide_bank_deg`]); gliding is
-//!   detectable from the pose only, so [`ElytraMotion::tick`] takes the velocity from a tick
-//!   hook when one is available and otherwise glides at ratio 1.0 (wings fully spread).
+//! * The wings' eased angles, the swim amount and the velocity are not in the render state
+//!   either: [`AvatarAnim`] steps them per game tick from the client tick hook. On a client the
+//!   API reads the glide flag, count and velocity of the local player only, so another player's
+//!   glide comes from its synced pose, its count is kept the way the game keeps it, and its
+//!   velocity is the tick's movement (position - xo).
 //! * Vanilla's walk distance is `horizontalDistance * 0.6` per tick where the render state only
 //!   offers `walk_animation_pos`; [`CapeMotion::pose`] maps it with
 //!   [`WALK_DIST_PER_WALK_POS`] and [`bob_from_walk_speed`], while
@@ -247,47 +248,135 @@ pub fn glide_scale(ticks: f32) -> f32 {
     (ticks * ticks / 100.0).min(1.0)
 }
 
-/// `LivingEntity.swimAmount`: `min(ticks * 0.09, 1)` — `updateSwimAmount` adds 0.09 a tick from
-/// 0 and pins at 1 (`crates/sunrise-client/src/mobs.rs:6108-6146`). The engine weights the swim
-/// lie-down by it (`mobs/render.rs:1253-1265`).
-pub fn swim_amount(ticks: f32) -> f32 {
-    if !ticks.is_finite() || ticks <= 0.0 {
-        return 0.0;
-    }
-    (ticks * 0.09).min(1.0)
-}
-
-/// How many ticks an entity has been in a pose the engine ramps into, derived from the frames
-/// because neither `fallFlyTicks` nor `swimAmount` is in a render state.
+/// The 20 Hz body state `AvatarRenderer.setupRotations` and the cape/wing layers read, mirrored
+/// per entity because no render state carries it: `fallFlyTicks` and the glide flag, the eased
+/// `swimAmount` with `isVisuallySwimming`/`isInWater`, the wings' eased angles and the delta
+/// movement of this tick and the last.
 ///
-/// `EntityRenderState.age` is `ticks lived + partial`, so the tick the pose first showed up in,
-/// floored, is the engine's zero: at `age` 100.4 the count is 0.4, at 101.25 it is 1.25. A draw
-/// sees the pose turn on the frame the engine sees it tick, so the count matches the engine's
-/// `fallFlyTicks + partial` to within the one tick of a just-appeared glide (where the scale is
-/// at most 0.01 either way).
+/// The engine keeps this on its client copy of each player (`Mob::tick_avatar_pose`,
+/// `crates/sunrise-client/src/mobs.rs:6136-6160`; the local player's in
+/// `interface/perspective.rs:569-688`). [`AvatarAnim::advance`] runs the same steps from the
+/// same inputs, read through the API in the client tick hook (which runs after the game tick),
+/// once per game tick the entity lived (its `tick_count`), so a frame's `partial` lerps the
+/// same two ticks the body's own draw lerps. Deriving the counts from the frames instead (the
+/// first attempt) lagged the body by up to a tick and dropped the swim/crawl tilt the moment the
+/// pose ended, while the engine eases it out.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct PoseRamp {
-    /// `floor(age)` of the frame the pose first appeared in; `None` while out of the pose.
-    start: Option<f32>,
+pub struct AvatarAnim {
+    /// Whether [`advance`](Self::advance) has seen the entity yet.
+    live: bool,
+    /// `tick_count` at the last [`advance`](Self::advance).
+    last_tick: Option<i32>,
+    /// `LivingEntity.isFallFlying`.
+    pub fall_flying: bool,
+    /// `getFallFlyingTicks`, read from the game (exact).
+    pub fall_fly_ticks: i32,
+    swim_old: f32,
+    swim: f32,
+    /// `isVisuallySwimming` at the last tick (gates the swim pose's forward drop).
+    pub visually_swimming: bool,
+    /// `isInWater` at the last tick (picks the swim tilt's target).
+    pub in_water: bool,
+    pub elytra: ElytraMotion,
+    /// `getDeltaMovement` this tick and the last (the gliding bank lerps them).
+    pub velocity: [f64; 3],
+    pub previous_velocity: [f64; 3],
 }
 
-impl PoseRamp {
-    /// Ticks in the pose at `age`, entering or leaving it as `active` says. 0 out of the pose.
-    pub fn ticks(&mut self, active: bool, age: f32) -> f32 {
-        if !active || !age.is_finite() {
-            self.start = None;
-            return 0.0;
+/// One tick's inputs to [`AvatarAnim::advance`], as the API reports them after the game tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AnimInput {
+    /// `Entity.tickCount`; `None` when the API cannot say (then every call is one tick).
+    pub tick_count: Option<i32>,
+    pub fall_flying: bool,
+    /// `getFallFlyingTicks` when the API can read it (the local player only); otherwise the
+    /// count is kept here the way `tick_avatar_pose` keeps it (+1 a gliding tick, else 0).
+    pub fall_fly_ticks: Option<i32>,
+    /// `Entity.getPose()` is `swimming` / `fall_flying` / `crouching`.
+    pub pose_swimming: bool,
+    pub pose_fall_flying: bool,
+    pub crouching: bool,
+    pub in_water: bool,
+    pub velocity: [f64; 3],
+}
+
+/// How many missed ticks [`AvatarAnim::advance`] replays before it just restarts from the input
+/// (an entity out of view for a while): every eased value has settled by then.
+const MAX_ANIM_CATCH_UP: i32 = 20;
+
+impl AvatarAnim {
+    /// Step the mirrored state for every game tick since the last call. A paused game (the hook
+    /// still runs, the entities do not tick) leaves it untouched.
+    pub fn advance(&mut self, input: AnimInput) {
+        if !self.live {
+            *self = Self::settled(input);
+            return;
         }
-        let floor = age.floor();
-        match self.start {
-            // An id whose `age` restarts (a re-added entity) re-primes rather than counting down
-            // to a negative count.
-            Some(start) if floor >= start => age - start,
-            _ => {
-                self.start = Some(floor);
-                age - floor
+        let steps = match (self.last_tick, input.tick_count) {
+            (Some(last), Some(now)) => {
+                let d = now.wrapping_sub(last);
+                if !(0..=MAX_ANIM_CATCH_UP).contains(&d) {
+                    // A re-created entity (its count restarted) or a long gap: settle on the input.
+                    *self = Self::settled(input);
+                    return;
+                }
+                d
             }
+            // No tick count to go by: one call is one tick.
+            _ => 1,
+        };
+        for _ in 0..steps {
+            self.step(&input);
         }
+        self.last_tick = input.tick_count.or(self.last_tick);
+    }
+
+    /// The state an entity seen for the first time is in: everything eased to where the inputs
+    /// point (a player found mid-swim is lying down, not getting up from standing).
+    fn settled(input: AnimInput) -> Self {
+        let mut a = Self { live: true, last_tick: input.tick_count, ..Self::default() };
+        for _ in 0..MAX_ANIM_CATCH_UP {
+            a.step(&input);
+        }
+        a.previous_velocity = input.velocity;
+        a
+    }
+
+    /// One game tick: `tick_avatar_pose`'s swim and wing steps and the velocity hand-over.
+    fn step(&mut self, input: &AnimInput) {
+        // `fallFlyTicks`: the game's own count when readable, else counted as the game counts it.
+        self.fall_flying = input.fall_flying;
+        self.fall_fly_ticks = match input.fall_fly_ticks {
+            Some(exact) => exact,
+            None if input.fall_flying => self.fall_fly_ticks.saturating_add(1),
+            None => 0,
+        };
+        // LivingEntity.isVisuallySwimming: the swimming pose, or the gliding pose after the glide
+        // ended (`mobs.rs:6147-6149`, `perspective.rs:569-570`).
+        let visually = input.pose_swimming || (!input.fall_flying && input.pose_fall_flying);
+        self.swim_old = self.swim;
+        self.swim = if visually { (self.swim + 0.09).min(1.0) } else { (self.swim - 0.09).max(0.0) };
+        self.visually_swimming = visually;
+        self.in_water = input.in_water;
+        let v = input.velocity.map(|c| c as f32);
+        self.elytra.tick(input.fall_flying, input.crouching, v);
+        self.previous_velocity = self.velocity;
+        self.velocity = input.velocity;
+    }
+
+    /// Whether the tick hook has read this entity at least once.
+    pub fn is_live(&self) -> bool {
+        self.live
+    }
+
+    /// `LivingEntity.getSwimAmount(partial)`.
+    pub fn swim_amount(&self, partial: f32) -> f32 {
+        self.swim_old + partial * (self.swim - self.swim_old)
+    }
+
+    /// `fallFlyingScale` for this frame (0 when not gliding).
+    pub fn glide_scale(&self, partial: f32) -> f32 {
+        if self.fall_flying { glide_scale(self.fall_fly_ticks as f32 + partial) } else { 0.0 }
     }
 }
 
@@ -1372,38 +1461,106 @@ mod tests {
         assert_eq!(glide_scale(-3.0), 0.0);
     }
 
-    #[test]
-    fn the_swim_amount_ramps_nine_percent_a_tick() {
-        // `LivingEntity.updateSwimAmount`: +0.09 a tick from 0, pinned at 1 (engine
-        // `render.rs:1253-1265` applies `amount * target`).
-        assert_eq!(swim_amount(0.0), 0.0);
-        assert!((swim_amount(1.0) - 0.09).abs() < 1e-6);
-        assert!((swim_amount(5.0) - 0.45).abs() < 1e-6);
-        // Eleven ticks are 0.99: the twelfth pins it at 1.
-        assert!((swim_amount(11.0) - 0.99).abs() < 1e-6);
-        assert_eq!(swim_amount(12.0), 1.0);
-        assert_eq!(swim_amount(40.0), 1.0);
-        assert_eq!(swim_amount(f32::NAN), 0.0);
+    fn anim_input(tick: i32) -> AnimInput {
+        AnimInput { tick_count: Some(tick), ..AnimInput::default() }
     }
 
     #[test]
-    fn a_pose_ramp_counts_the_ticks_since_the_pose_appeared() {
-        // No render state carries `fallFlyTicks` or `swimAmount`: `age` is ticks lived + partial,
-        // so the tick a pose first appeared in, floored, is the engine's zero.
-        let mut ramp = PoseRamp::default();
-        assert_eq!(ramp.ticks(false, 100.5), 0.0);
-        assert!((ramp.ticks(true, 100.4) - 0.4).abs() < 1e-4);
-        assert!((ramp.ticks(true, 100.9) - 0.9).abs() < 1e-4);
-        assert!((ramp.ticks(true, 101.2) - 1.2).abs() < 1e-4);
-        assert!((ramp.ticks(true, 110.0) - 10.0).abs() < 1e-4);
-        // Leaving the pose and coming back starts the ramp over.
-        assert_eq!(ramp.ticks(false, 111.0), 0.0);
-        assert!((ramp.ticks(true, 115.5) - 0.5).abs() < 1e-4);
-        // An id whose `age` restarts (a re-added entity) re-primes rather than counting down.
-        assert!((ramp.ticks(true, 0.25) - 0.25).abs() < 1e-4);
-        // A frame with no usable age holds the ramp at zero.
-        let mut bad = PoseRamp::default();
-        assert_eq!(bad.ticks(true, f32::NAN), 0.0);
+    fn the_swim_amount_eases_in_and_back_out() {
+        // `updateSwimAmount`: +0.09 a tick while visually swimming, -0.09 a tick after, so the
+        // body (and with it every cosmetic) gets up over eleven ticks instead of snapping upright.
+        let mut a = AvatarAnim::default();
+        a.advance(anim_input(100));
+        assert_eq!(a.swim_amount(1.0), 0.0);
+        for t in 101..=105 {
+            a.advance(AnimInput { pose_swimming: true, in_water: true, ..anim_input(t) });
+        }
+        assert!((a.swim_amount(1.0) - 0.45).abs() < 1e-5);
+        assert!((a.swim_amount(0.5) - 0.405).abs() < 1e-5, "lerps the last two ticks");
+        assert!(a.visually_swimming && a.in_water);
+        // Out of the pose (the crawl/swim ends): it eases back down, not to zero at once.
+        a.advance(anim_input(106));
+        assert!((a.swim_amount(1.0) - 0.36).abs() < 1e-5);
+        assert!(!a.visually_swimming);
+        for t in 107..=111 {
+            a.advance(anim_input(t));
+        }
+        assert_eq!(a.swim_amount(1.0), 0.0);
+    }
+
+    #[test]
+    fn a_landed_glide_still_counts_as_visually_swimming() {
+        // The gliding pose without the glide flag (the tick a glide ends) is `isVisuallySwimming`.
+        let mut a = AvatarAnim::default();
+        a.advance(anim_input(1));
+        a.advance(AnimInput { pose_fall_flying: true, ..anim_input(2) });
+        assert!(a.visually_swimming);
+        a.advance(AnimInput { pose_fall_flying: true, fall_flying: true, fall_fly_ticks: Some(1), ..anim_input(3) });
+        assert!(!a.visually_swimming);
+    }
+
+    #[test]
+    fn the_glide_scale_uses_the_games_own_tick_count() {
+        let mut a = AvatarAnim::default();
+        a.advance(anim_input(10));
+        assert_eq!(a.glide_scale(0.5), 0.0);
+        a.advance(AnimInput { fall_flying: true, fall_fly_ticks: Some(5), ..anim_input(11) });
+        assert!((a.glide_scale(0.0) - 0.25).abs() < 1e-6);
+        assert!((a.glide_scale(0.5) - 0.3025).abs() < 1e-6);
+    }
+
+    #[test]
+    fn another_players_glide_ticks_are_counted_like_the_game_counts_them() {
+        // On a client the API reads the glide count of the local player only; another player's
+        // is kept as `tick_avatar_pose` keeps it: +1 every gliding tick, 0 otherwise.
+        let mut a = AvatarAnim::default();
+        a.advance(anim_input(1));
+        for t in 2..=6 {
+            a.advance(AnimInput { fall_flying: true, pose_fall_flying: true, ..anim_input(t) });
+        }
+        assert_eq!(a.fall_fly_ticks, 5);
+        assert!((a.glide_scale(0.0) - 0.25).abs() < 1e-6);
+        a.advance(anim_input(7));
+        assert_eq!(a.fall_fly_ticks, 0);
+        assert_eq!(a.glide_scale(0.5), 0.0);
+    }
+
+    #[test]
+    fn a_paused_game_does_not_advance_the_ease() {
+        let mut a = AvatarAnim::default();
+        a.advance(anim_input(50));
+        a.advance(AnimInput { pose_swimming: true, ..anim_input(51) });
+        let before = a;
+        // The tick hook runs while paused; the entity's tick count does not move.
+        a.advance(AnimInput { pose_swimming: true, ..anim_input(51) });
+        assert_eq!(a, before);
+        // Two ticks in one call (a slow frame) step twice.
+        a.advance(AnimInput { pose_swimming: true, ..anim_input(53) });
+        assert!((a.swim_amount(1.0) - 0.27).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_restarted_or_new_entity_settles_on_its_inputs() {
+        // First sight of a player mid-swim: already lying down.
+        let mut a = AvatarAnim::default();
+        a.advance(AnimInput { pose_swimming: true, in_water: true, ..anim_input(400) });
+        assert_eq!(a.swim_amount(0.0), 1.0);
+        // Its tick count restarts (re-added under the same id): settle again rather than step.
+        a.advance(anim_input(3));
+        assert_eq!(a.swim_amount(0.0), 0.0);
+    }
+
+    #[test]
+    fn the_wings_ease_open_with_the_glide() {
+        // `ElytraAnimation`: 30 % of the way a tick, so the wings open over several ticks.
+        let mut a = AvatarAnim::default();
+        a.advance(anim_input(0));
+        let rest = a.elytra.angles(1.0);
+        a.advance(AnimInput { fall_flying: true, fall_fly_ticks: Some(1), velocity: [0.5, 0.0, 0.0], ..anim_input(1) });
+        let one = a.elytra.angles(1.0)[2];
+        let target = -std::f32::consts::FRAC_PI_2;
+        assert!(one < rest[2] && one > target, "{one}");
+        assert!((one - (rest[2] + (target - rest[2]) * 0.3)).abs() < 1e-5);
     }
 
     #[test]

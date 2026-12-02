@@ -18,36 +18,15 @@ fn motions() -> &'static Mutex<HashMap<u32, CapeMotion>> {
     M.get_or_init(Default::default)
 }
 
-/// How long each id has been in a pose the engine eases into (`glide`, `swim`), owned by the draw.
-fn ramps() -> &'static Mutex<HashMap<u32, PoseRamps>> {
-    static R: OnceLock<Mutex<HashMap<u32, PoseRamps>>> = OnceLock::new();
-    R.get_or_init(Default::default)
-}
-
-/// The two poses `AvatarRenderer.setupRotations` ramps into, per entity, plus when it was last
-/// drawn (so [`prune_motions`] can bound the map).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct PoseRamps {
-    glide: cape::PoseRamp,
-    swim: cape::PoseRamp,
-    seen: u64,
-}
-
 pub fn forget_motion(id: u32) {
     if let Ok(mut m) = motions().lock() {
         m.remove(&id);
-    }
-    if let Ok(mut r) = ramps().lock() {
-        r.remove(&id);
     }
 }
 
 pub fn clear_motions() {
     if let Ok(mut m) = motions().lock() {
         m.clear();
-    }
-    if let Ok(mut r) = ramps().lock() {
-        r.clear();
     }
 }
 
@@ -60,9 +39,6 @@ pub fn clear_motions() {
 pub fn prune_motions(now: u64) {
     if let Ok(mut m) = motions().lock() {
         m.retain(|_, motion| !motion.is_stale(now.saturating_sub(MOTION_STALE_TICKS)));
-    }
-    if let Ok(mut r) = ramps().lock() {
-        r.retain(|_, ramps| ramps.seen >= now.saturating_sub(MOTION_STALE_TICKS));
     }
 }
 
@@ -156,6 +132,26 @@ fn debug_cape(entity: &EntityRenderState, pose: &cape::CapePose, body_rot: f32) 
     }
 }
 
+/// `COSMETICA_DEBUG_TILT=<file>`: one line per drawn frame with a whole-body tilt (inert unset).
+fn debug_tilt(entity: &EntityRenderState, info: &EntityInfo, tilt: RootTilt) {
+    if tilt == RootTilt::None {
+        return;
+    }
+    let Some(path) = std::env::var_os("COSMETICA_DEBUG_TILT").filter(|v| !v.is_empty()) else {
+        return;
+    };
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let l = entity.living.as_ref();
+        let _ = writeln!(
+            f,
+            "id {} age {:.3} partial {:.3} pose {:?} pitch {:.1} body {:.1} head {:.1} pos {:.3?} anim {:?} tilt {:?}",
+            entity.id, entity.age, entity.partial, l.map(|l| l.pose), entity.pitch,
+            l.map_or(0.0, |l| l.body_rot), l.map_or(0.0, |l| l.y_rot), entity.position, info.anim, tilt
+        );
+    }
+}
+
 fn accessory_kind_enabled(s: &store::Settings, a: &AccessoryInstance) -> bool {
     // Cosmetica's own split: hats on the head, back bling on the body with z >= 0 is not
     // distinguishable from the API, so use the attachment only (Java: Accessory type).
@@ -165,49 +161,48 @@ fn accessory_kind_enabled(s: &store::Settings, a: &AccessoryInstance) -> bool {
     }
 }
 
-/// A pose's whole-body tilt at this frame, weighted by the engine's ease: vanilla ramps the glide
-/// tilt in over ten ticks (`fallFlyTicks² / 100`) and the swim lie-down over eleven
-/// (`swimAmount`), so a layer that used the pose's full target from its first frame would fly off
-/// the body. Both counts advance every frame, so leaving a pose starts its ramp over.
-fn tilt(ramps: &mut PoseRamps, pose: Pose, x_rot: f32, age: f32, in_water: bool, bank: f32) -> RootTilt {
-    let glide_ticks = ramps.glide.ticks(pose == Pose::FallFlying, age);
-    let swim_ticks = ramps.swim.ticks(pose == Pose::Swimming, age);
-    RootTilt::weighted(
-        pose,
-        x_rot,
-        age,
-        in_water,
-        cape::glide_scale(glide_ticks),
-        bank,
-        cape::swim_amount(swim_ticks),
-    )
-}
-
-/// The whole-body tilt this layer frame takes from the render state: vanilla
-/// `AvatarRenderer.setupRotations` turns gliding, swimming and spinning players, easing into the
-/// first two ([`tilt`]) and banking a glide with the frame's velocity ([`cape::glide_bank_deg`]).
-fn root_tilt(entity: &EntityRenderState, info: &EntityInfo, tick: u64) -> RootTilt {
+/// The whole-body tilt this layer frame takes, as vanilla `AvatarRenderer.setupRotations` turns
+/// the body (`crates/sunrise-client/src/mobs/render.rs:1206-1253`): a riptide spin; the glide,
+/// eased in by `fallFlyingScale` and banked by the velocity against the look; or the swim/crawl
+/// lie-down weighted by `swimAmount`, which eases out after the pose ends as well as in. All of
+/// it comes from the entity's mirrored tick state ([`cape::AvatarAnim`]) and the frame's partial
+/// tick, so the cosmetics turn with the body's own ease rather than with the pose flag.
+fn root_tilt(entity: &EntityRenderState, info: &EntityInfo) -> RootTilt {
     let Some(living) = entity.living.as_ref() else {
         return RootTilt::None;
     };
-    let bank = if living.pose == Pose::FallFlying {
-        cape::glide_bank_deg(
-            entity.yaw,
-            entity.pitch,
-            info.previous_velocity,
-            info.velocity,
-            entity.partial,
-        )
+    tilt_of(living.pose, entity.pitch, entity.age, living.body_rot + living.y_rot, entity.partial, &info.anim)
+}
+
+/// [`root_tilt`]'s rule on plain values (`head_yaw` = body + relative head yaw, in degrees).
+fn tilt_of(pose: Pose, x_rot: f32, age: f32, head_yaw: f32, partial: f32, anim: &cape::AvatarAnim) -> RootTilt {
+    if pose == Pose::SpinAttack {
+        return RootTilt::SpinAttack { x_rot, age };
+    }
+    if anim.fall_flying {
+        let bank = cape::glide_bank_deg(head_yaw, x_rot, anim.previous_velocity, anim.velocity, partial);
+        return RootTilt::FallFlying { x_rot, scale: anim.glide_scale(partial), bank };
+    }
+    let amount = anim.swim_amount(partial);
+    if amount > 0.0 {
+        return RootTilt::Swimming { x_rot, in_water: anim.in_water, amount, visually: anim.visually_swimming };
+    }
+    RootTilt::None
+}
+
+/// The wings' angles this frame: the engine's eased `elytraAnimationState`, mirrored per tick
+/// ([`cape::AvatarAnim`]), so they open and fold with the body's own wings; the fixed poses only
+/// for an entity the tick hook has not read yet.
+fn wing_state(anim: &cape::AvatarAnim, gliding: bool, crouching: bool, partial: f32) -> cape::ElytraState {
+    if anim.is_live() {
+        anim.elytra.state(crouching, partial)
+    } else if gliding {
+        cape::ElytraState::gliding(1.0)
+    } else if crouching {
+        cape::ElytraState::crouching()
     } else {
-        0.0
-    };
-    let mut map = match ramps().lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let state = map.entry(entity.id).or_default();
-    state.seen = tick;
-    tilt(state, living.pose, entity.pitch, entity.age, living.is_in_water, bank)
+        cape::ElytraState::standing()
+    }
 }
 
 /// The layer frame is the body's yaw only; vanilla `AvatarRenderer.setupRotations` also tilts the
@@ -271,12 +266,10 @@ fn capture_gui_copy(
     };
     let body = model?;
 
-    let tilt = root_tilt(entity, &plan.info, plan.tick);
+    let tilt = root_tilt(entity, &plan.info);
     // The cape's lean is unpinned by vanilla's `fallFlyingScale`, the same weight the tilt uses.
-    let gliding_scale = match tilt {
-        RootTilt::FallFlying { scale, .. } => scale,
-        _ => 0.0,
-    };
+    // `fallFlyingScale` as the engine's cape takes it: `clamp((fallFlyTicks + partial)² / 100)`.
+    let gliding_scale = cape::glide_scale(plan.info.anim.fall_fly_ticks as f32 + entity.partial);
     let mut root_form = Xform::new();
     gui_capture::enter_model_root(&mut root_form, tilt);
     let root = root_form.m;
@@ -349,13 +342,7 @@ fn capture_gui_copy(
             .or(plan.cosmetics.cloak.as_ref())
             .map_or(1, |c| c.ticks_per_frame);
         if let (Some(tex), Some(px)) = (tex, pixels(&url)) {
-            let quads = cape::elytra_quads(if gliding {
-                cape::ElytraState::gliding(1.0)
-            } else if crouching {
-                cape::ElytraState::crouching()
-            } else {
-                cape::ElytraState::standing()
-            });
+            let quads = cape::elytra_quads(wing_state(&plan.info.anim, gliding, crouching, entity.partial));
             let frame = frame_of(&tex, tpf, plan.tick);
             capture_quads(&mut capture.quads, &root, &quads, 1.0 / 16.0, frame, tex.frames, tex.v_scale, px, true);
         }
@@ -518,11 +505,10 @@ impl EntityRenderLayer for CosmeticsLayer {
         let crouching = living.is_some_and(|l| l.pose == Pose::Crouching);
         let gliding = living.is_some_and(|l| l.pose == Pose::FallFlying);
         // The body's own ease into the glide/swim, which every cosmetic in this frame follows.
-        let tilt = root_tilt(entity, &plan.info, plan.tick);
-        let gliding_scale = match tilt {
-            RootTilt::FallFlying { scale, .. } => scale,
-            _ => 0.0,
-        };
+        let tilt = root_tilt(entity, &plan.info);
+        debug_tilt(entity, &plan.info, tilt);
+        // `fallFlyingScale` as the engine's cape takes it: `clamp((fallFlyTicks + partial)² / 100)`.
+        let gliding_scale = cape::glide_scale(plan.info.anim.fall_fly_ticks as f32 + entity.partial);
 
         // Cape: hidden while gliding wings are worn, as vanilla's CapeLayer.
         let cloak_drawn = has_cloak && !plan.info.elytra;
@@ -560,13 +546,7 @@ impl EntityRenderLayer for CosmeticsLayer {
                 .or(plan.cosmetics.cloak.as_ref())
                 .map_or(1, |c| c.ticks_per_frame);
             if let (Some(tex), Some(_)) = (tex, living) {
-                let quads = cape::elytra_quads(if gliding {
-                    cape::ElytraState::gliding(1.0)
-                } else if crouching {
-                    cape::ElytraState::crouching()
-                } else {
-                    cape::ElytraState::standing()
-                });
+                let quads = cape::elytra_quads(wing_state(&plan.info.anim, gliding, crouching, entity.partial));
                 draw.push();
                 enter_model_root(draw, tilt);
                 draw_quads(draw, tex.rt_translucent, &quads, 1.0 / 16.0, frame_of(&tex, tpf, plan.tick), tex.frames, tex.v_scale, 0xFFFFFF);
@@ -712,46 +692,56 @@ mod tests {
         assert!(hidden_by_equipment(&a, &m, &helmet, false));
     }
 
-    #[test]
-    fn the_glide_tilt_ramps_in_over_ten_ticks() {
-        // The engine eases the body into the glide (`fallFlyTicks * fallFlyTicks / 100`); the
-        // layer must ease with it, or the wings and the hat are at the glide's angle while the
-        // body is still upright for the first ten ticks.
-        let mut ramps = PoseRamps::default();
-        let start = tilt(&mut ramps, Pose::FallFlying, -10.0, 100.0, false, 0.0);
-        assert_eq!(start, RootTilt::FallFlying { x_rot: -10.0, scale: 0.0, bank: 0.0 });
-        let five = tilt(&mut ramps, Pose::FallFlying, -10.0, 105.0, false, 0.0);
-        assert!(matches!(five, RootTilt::FallFlying { scale, .. } if (scale - 0.25).abs() < 1e-6), "{five:?}");
-        let ten = tilt(&mut ramps, Pose::FallFlying, -10.0, 110.0, false, 0.0);
-        assert_eq!(ten, RootTilt::FallFlying { x_rot: -10.0, scale: 1.0, bank: 0.0 });
-        // Well into the glide it stays pinned, with the bank the frame's velocity gives.
-        let late = tilt(&mut ramps, Pose::FallFlying, -10.0, 130.5, false, 21.5);
-        assert_eq!(late, RootTilt::FallFlying { x_rot: -10.0, scale: 1.0, bank: 21.5 });
-        // Standing again: upright, and the next glide starts its ramp over.
-        assert_eq!(tilt(&mut ramps, Pose::Standing, 0.0, 140.0, false, 0.0), RootTilt::None);
-        let again = tilt(&mut ramps, Pose::FallFlying, 0.0, 150.0, false, 0.0);
-        assert_eq!(again, RootTilt::FallFlying { x_rot: 0.0, scale: 0.0, bank: 0.0 });
+    fn anim_after(inputs: &[cape::AnimInput]) -> cape::AvatarAnim {
+        let mut a = cape::AvatarAnim::default();
+        for i in inputs {
+            a.advance(*i);
+        }
+        a
     }
 
     #[test]
-    fn the_swim_tilt_eases_in_with_the_amount() {
-        let mut ramps = PoseRamps::default();
-        let start = tilt(&mut ramps, Pose::Swimming, 12.0, 50.0, true, 0.0);
-        assert_eq!(start, RootTilt::Swimming { x_rot: 12.0, in_water: true, amount: 0.0, visually: true });
-        let five = tilt(&mut ramps, Pose::Swimming, 12.0, 55.0, true, 0.0);
-        assert!(matches!(five, RootTilt::Swimming { amount, .. } if (amount - 0.45).abs() < 1e-6), "{five:?}");
-        let full = tilt(&mut ramps, Pose::Swimming, 12.0, 62.0, true, 0.0);
-        assert_eq!(full, RootTilt::Swimming { x_rot: 12.0, in_water: true, amount: 1.0, visually: true });
-        // Out of the water: the pose leaves the lie-down, and the ramp resets.
-        assert_eq!(tilt(&mut ramps, Pose::Standing, 0.0, 63.0, false, 0.0), RootTilt::None);
+    fn the_glide_tilt_follows_the_games_glide_ticks() {
+        // `scale = min((fallFlyTicks + partial)^2 / 100, 1)` from the game's own count.
+        let input = |t: i32, ticks: i32| cape::AnimInput {
+            tick_count: Some(t),
+            fall_flying: ticks > 0,
+            fall_fly_ticks: Some(ticks),
+            pose_fall_flying: ticks > 0,
+            velocity: [0.0, 0.0, 0.5],
+            ..Default::default()
+        };
+        let anim = anim_after(&[input(10, 0), input(11, 4)]);
+        let t = tilt_of(Pose::FallFlying, -10.0, 11.5, 0.0, 0.5, &anim);
+        assert!(matches!(t, RootTilt::FallFlying { scale, bank, .. } if (scale - 0.2025).abs() < 1e-6 && bank.abs() < 1e-4), "{t:?}");
+        // The glide flag, not the pose: a pose still FallFlying after the glide ended eases the
+        // swim amount up instead (`isVisuallySwimming`).
+        let ended = anim_after(&[input(10, 0), input(11, 4), cape::AnimInput { pose_fall_flying: true, ..input(12, 0) }]);
+        assert!(matches!(tilt_of(Pose::FallFlying, 0.0, 12.0, 0.0, 1.0, &ended), RootTilt::Swimming { visually: true, .. }));
+    }
+
+    #[test]
+    fn the_swim_and_crawl_tilt_eases_out_after_the_pose_ends() {
+        let swim = |t: i32| cape::AnimInput { tick_count: Some(t), pose_swimming: true, ..Default::default() };
+        let stand = |t: i32| cape::AnimInput { tick_count: Some(t), ..Default::default() };
+        let mut inputs = vec![stand(0)];
+        inputs.extend((1..=20).map(swim));
+        let lying = anim_after(&inputs);
+        assert_eq!(tilt_of(Pose::Swimming, 0.0, 20.0, 0.0, 1.0, &lying), RootTilt::Swimming { x_rot: 0.0, in_water: false, amount: 1.0, visually: true });
+        // Standing up (crawl ends): the render pose is Standing at once, but the body eases up.
+        inputs.push(stand(21));
+        let rising = anim_after(&inputs);
+        let t = tilt_of(Pose::Standing, 0.0, 21.0, 0.0, 1.0, &rising);
+        assert!(matches!(t, RootTilt::Swimming { amount, visually: false, .. } if (amount - 0.91).abs() < 1e-5), "{t:?}");
+        inputs.extend((22..=40).map(stand));
+        assert_eq!(tilt_of(Pose::Standing, 0.0, 40.0, 0.0, 1.0, &anim_after(&inputs)), RootTilt::None);
     }
 
     #[test]
     fn the_riptide_spin_has_no_ramp() {
         // `AvatarRenderer.setupRotations` spins a riptiding body at once, and the glide ramp does
         // not apply; the spin's own tilt is the full `-90 - pitch` from the first frame.
-        let mut ramps = PoseRamps::default();
-        let t = tilt(&mut ramps, Pose::SpinAttack, 4.0, 10.0, false, 0.0);
+        let t = tilt_of(Pose::SpinAttack, 4.0, 10.0, 0.0, 0.0, &cape::AvatarAnim::default());
         assert_eq!(t, RootTilt::SpinAttack { x_rot: 4.0, age: 10.0 });
     }
 }

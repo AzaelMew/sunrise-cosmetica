@@ -89,12 +89,9 @@ pub struct EntityInfo {
     /// Shoulder parrots, from the remote player's metadata (`HIDE_WITH_PARROT`).
     pub parrot_left: bool,
     pub parrot_right: bool,
-    /// The player's movement this tick, in blocks a tick: `Entity.getDeltaMovement`, which vanilla's
-    /// gliding bank reads (`cape::glide_bank_deg`). No render state carries it, so it is read from
-    /// the entity's position and `xo` in `read_entities`.
-    pub velocity: [f64; 3],
-    /// The same for the previous tick, for the frame's partial-tick lerp.
-    pub previous_velocity: [f64; 3],
+    /// The body state the engine eases between ticks (glide, swim/crawl, wings, velocity),
+    /// mirrored per tick in `read_entities` (no render state carries it).
+    pub anim: crate::cape::AvatarAnim,
 }
 
 #[derive(Clone, Debug)]

@@ -173,11 +173,11 @@ fn ensure_background(host: &mut dyn ClientHost) {
 
 /// Read uuid and equipment for every player drawn since the last tick.
 fn read_entities(host: &mut dyn ClientHost) {
-    let (drawn, previous_velocity): (Vec<(u32, String, bool)>, std::collections::HashMap<u32, [f64; 3]>) = {
+    let (drawn, previous_anim): (Vec<(u32, String, bool)>, std::collections::HashMap<u32, cape::AvatarAnim>) = {
         let st = store();
         (
             st.drawn.iter().map(|(id, (n, l))| (*id, n.clone(), *l)).collect(),
-            st.entities.iter().map(|(id, i)| (*id, i.velocity)).collect(),
+            st.entities.iter().map(|(id, i)| (*id, i.anim)).collect(),
         )
     };
     // A client cannot read a remote player's uuid from its entity; the tab list has it by name.
@@ -192,12 +192,10 @@ fn read_entities(host: &mut dyn ClientHost) {
     for (id, name, local) in &drawn {
         let Some(&uuid) = by_name.get(name) else { continue };
         let mut info = EntityInfo { uuid, name: name.clone(), local: *local, ..EntityInfo::default() };
-        // No render state carries `Entity.getDeltaMovement`, which vanilla's gliding bank needs:
-        // the client's copy of the entity is at this tick's position and `xo` is where the tick
-        // began, so their difference is the tick's movement. A frame with no handle keeps the
-        // previous tick's (= no movement), so a flicker cannot yank the bank.
-        info.velocity = previous_velocity.get(id).copied().unwrap_or([0.0; 3]);
-        info.previous_velocity = info.velocity;
+        // The engine eases the body between ticks from state no render state carries (glide
+        // ticks, swim amount, wing angles, velocity): keep a mirror, stepped once per game tick
+        // from the same inputs. An entity without a handle this tick keeps its last state.
+        info.anim = previous_anim.get(id).copied().unwrap_or_default();
         // The mixin helpers publish every entity's slots (`equipment.rs`); the API below
         // only knows this window's own player.
         let reported = equipment::get(*id);
@@ -212,11 +210,28 @@ fn read_entities(host: &mut dyn ClientHost) {
         }
         if let Some(e) = host.entity(*id) {
             let h: &dyn Host = &*host;
-            if let (Some(now), Some(start)) = (e.position(h), e.previous_position(h)) {
-                info.velocity = std::array::from_fn(|i| now[i] - start[i]);
-            }
+            let living = LivingRef::new(e);
+            let pose = e.pose(h);
+            // On a client the glide flag/count and the delta movement are readable for the local
+            // player only. Another player glides while its synced pose says so, its count is kept
+            // by `AvatarAnim`, and its movement is the tick's (position - xo).
+            let api_glide = living.is_gliding(h);
+            let fall_flying = api_glide.unwrap_or(pose == Some("fall_flying"));
+            let velocity = match (*local, e.position(h), e.previous_position(h)) {
+                (false, Some(now), Some(start)) => std::array::from_fn(|i| now[i] - start[i]),
+                _ => e.velocity(h).unwrap_or([0.0; 3]),
+            };
+            info.anim.advance(cape::AnimInput {
+                tick_count: e.tick_count(h),
+                fall_flying,
+                fall_fly_ticks: api_glide.and_then(|g| if g { living.gliding_ticks(h) } else { Some(0) }),
+                pose_swimming: pose == Some("swimming"),
+                pose_fall_flying: pose == Some("fall_flying"),
+                crouching: pose == Some("crouching"),
+                in_water: e.is_in_water(h).unwrap_or(false),
+                velocity,
+            });
             if *local {
-                let living = LivingRef::new(e);
                 let slot = |slot: EquipmentSlot| -> Option<String> {
                     living.with_equipment(h, slot, |v| v.item()).and_then(|k| k.id(h).map(str::to_owned))
                 };

@@ -15,7 +15,7 @@ RES=$(ls -d /home/azael/.local/share/sunrise/launcher/versions/dev-2026-11-26-ba
 rm -f $S/ctl$SLOT.sock
 cd $H
 exec env -i HOME=/home/azael USER=azael PATH=/usr/local/bin:/usr/bin:/bin DISPLAY=$DISP XAUTHORITY=$XA \
-  XDG_RUNTIME_DIR=/run/user/1000 SUNRISE_HOME=$H SUNRISE_NO_HEARTBEAT=1 COSMETICA_DEBUG_POSE=$COSMETICA_DEBUG_POSE \
+  XDG_RUNTIME_DIR=/run/user/1000 SUNRISE_HOME=$H SUNRISE_NO_HEARTBEAT=1 COSMETICA_DEBUG_POSE=$COSMETICA_DEBUG_POSE COSMETICA_DEBUG_TILT=$COSMETICA_DEBUG_TILT \
   XDG_DATA_HOME=/home/azael/.local/share XDG_CONFIG_HOME=/home/azael/.config XDG_CACHE_HOME=/home/azael/.cache \
   $R/sunrise-client --resources "$RES" --name "$NAME" --server 127.0.0.1:25599 \
   --control --control-socket $S/ctl$SLOT.sock > $S/play$SLOT.log 2>&1

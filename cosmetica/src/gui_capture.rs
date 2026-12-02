@@ -18,7 +18,7 @@
 
 use crate::image::Decoded;
 use crate::model::{mat_mul, transform_point, IDENTITY, Mat4};
-use mod_api::{FrameModel, Pose};
+use mod_api::FrameModel;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -144,38 +144,15 @@ impl Posed for Xform {
 /// or spinning, in this layer frame (vanilla's turned 180° about Y: its X rotations change sign
 /// and its z translations flip), then the model-root flip and the avatar scale.
 ///
-/// The engine ramps the gliding and swimming tilts in (`fallFlyingScale`, `swimAmount`); the
-/// weights are carried here so a layer shown the pose from its first frame follows the body's own
-/// ease instead of jumping to the full lie-down.
+/// The engine eases the gliding and swimming tilts (`fallFlyingScale`, `swimAmount`); the weights
+/// are carried here (`render.rs` `root_tilt` fills them from the mirrored tick state) so a layer
+/// follows the body's own ease in and out instead of jumping between upright and lying down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RootTilt {
     None,
     FallFlying { x_rot: f32, scale: f32, bank: f32 },
     SpinAttack { x_rot: f32, age: f32 },
     Swimming { x_rot: f32, in_water: bool, amount: f32, visually: bool },
-}
-
-impl RootTilt {
-    /// From a render state's living pose (`render.rs` `tilt`), with the engine's eased weight:
-    /// `scale` is vanilla's `fallFlyingScale`, `bank` the gliding roll
-    /// ([`crate::cape::glide_bank_deg`]) and `amount` the swim weight ([`crate::cape::swim_amount`]).
-    /// A pose with no ramp (a screen's static copy, a crash-report re-render) passes 1.
-    pub fn weighted(
-        pose: Pose,
-        x_rot: f32,
-        age: f32,
-        in_water: bool,
-        scale: f32,
-        bank: f32,
-        amount: f32,
-    ) -> Self {
-        match pose {
-            Pose::FallFlying => Self::FallFlying { x_rot, scale, bank },
-            Pose::SpinAttack => Self::SpinAttack { x_rot, age },
-            Pose::Swimming => Self::Swimming { x_rot, in_water, amount, visually: true },
-            _ => Self::None,
-        }
-    }
 }
 
 /// `AvatarRenderer.scale`: the player renderer scales its whole model by 0.9375 after the flip
