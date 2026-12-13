@@ -1,9 +1,8 @@
 // Hands the engine's signed-in Minecraft session to the mod, once per frame.
 //
-// `sunrise_client::game::client_tick_steps::Game::client_tick_steps` is the client's tick loop for
-// one frame (`Minecraft.runTick`'s tick loop, `crates/sunrise-client/src/game/runtime/client_tick_steps.rs`):
-// the frame loop calls it every rendered frame, in menus too, and it is a game-crate function, so
-// it takes a mixin. `sunrise_client::auth` is the engine's own session
+// `finish_render_frame` (`sunrise_client_gameplay::game::native_hooks::render_frame_post`,
+// `RenderFrameEvent.Post`) runs once per rendered frame, in a world and in menus, on the game
+// crate's `ClientGame`, so it takes a mixin. `sunrise_client::auth` is the engine's own session
 // (`sunrise_client_render::auth`, re-exported from `client_lib.rs`): `current()` is the account the
 // launcher started the game with.
 //

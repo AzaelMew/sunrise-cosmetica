@@ -9,60 +9,39 @@ side = "client"
 
 [native]
 game = "26.3"
-sunrise = "ba1f24e4ad41246b558230aa665539dc768b1287"
+sunrise = "814d486a73389a36d02a4e5b1e04e43edd13a439"
 
-# Remote players' equipment, for the accessories' hide flags: the public API
-# reads only this window's own player. `src/equipment.rs` explains the three rows.
+# Worn armour and the client's own `remove_entities` are both closed to mixins on this build:
+# armour comes with the frame's `EntityRenderState` (`src/equipment.rs` `worn`), and entity removal
+# arrives as the `entity_leave_level` hook. What is left is the shoulder slots below.
 
-[[native.mixin]]
-id = "remote-equipment"
-target = "sunrise_client::game::remote::packets_entity::Game<'_>::apply_set_equipment_packet"
-kind = "HEAD"
-helper = "src/mixins/equipment_packet.rs"
-bindings = [
-  { name = "game", ty = "&Game<'_>", value = "&*self" },
-  { name = "p", ty = "&play::SetEquipment", value = "&p" },
-]
-
-# `HIDE_WITH_PARROT`: the shoulder slots the client keeps only for its own player.
+# `HIDE_WITH_PARROT`: the client keeps `Player.DATA_SHOULDER_*` only for its own player.
 [[native.mixin]]
 id = "remote-shoulder-parrot"
-target = "sunrise_client::game::remote::packets_entity::Game<'_>::apply_set_entity_data_entry"
+target = "sunrise_client_gameplay::game::client_side::remote_mob_data::apply"
 kind = "HEAD"
 helper = "src/mixins/shoulder_parrot.rs"
 bindings = [
-  { name = "id", ty = "i32", value = "id" },
-  { name = "entry", ty = "&(u8, i32, Value)", value = "entry" },
-]
-
-# Drop an entity's equipment when the server removes it.
-[[native.mixin]]
-id = "remote-equipment-removal"
-target = "sunrise_client::game::remote_removal::Game<'_>::remove_entities"
-kind = "HEAD"
-helper = "src/mixins/removal.rs"
-bindings = [
-  { name = "ids", ty = "&[i32]", value = "ids" },
+  { name = "m", ty = "&mut Mob", value = "m" },
+  { name = "values", ty = "&[(u8, i32, Value)]", value = "values" },
 ]
 
 # horizon-mixins comes from the pinned SDK (left out), as the manifest documents.
 
-# The engine's Minecraft session is only reachable from the game crate, so a per-frame game-crate
-# function hands it over: `client_tick_steps` is the client's tick loop for one frame
-# (Minecraft.runTick's tick loop), called every rendered frame, menus included. The helper reads
-# `sunrise_client::auth::current()` and calls `mod_cosmetica::session::offer`, which keeps the
-# token in memory and ignores a session it already has.
+# The engine's Minecraft session is only reachable from the game crate, and the API cannot open a
+# vanilla options page, so two helpers ride one game-crate function that runs once per rendered
+# frame, menus included: `finish_render_frame` (`RenderFrameEvent.Post`). `session_offer` reads
+# `sunrise_client::auth::current()`; `skin_page` opens vanilla's Skin Customization when a Cosmetica
+# menu asked for it (`src/lib.rs` `requests`).
 [[native.mixin]]
 id = "session-offer"
-target = "sunrise_client::game::client_tick_steps::Game<'_>::client_tick_steps"
+target = "sunrise_client_gameplay::game::native_hooks::render_frame_post::crate::game::ClientGame<'_>::finish_render_frame"
 kind = "HEAD"
 helper = "src/mixins/session_offer.rs"
 
-# Java's Home screen opens vanilla Skin Customization; the API cannot open a vanilla page, so a
-# per-frame helper opens it when the menu sets a flag (`src/lib.rs` `requests`).
 [[native.mixin]]
 id = "skin-page"
-target = "sunrise_client::game::client_tick_steps::Game<'_>::client_tick_steps"
+target = "sunrise_client_gameplay::game::native_hooks::render_frame_post::crate::game::ClientGame<'_>::finish_render_frame"
 kind = "HEAD"
 helper = "src/mixins/skin_page.rs"
-bindings = [{ name = "game", ty = "&mut Game<'_>", value = "&mut *self" }]
+bindings = [{ name = "game", ty = "&mut crate::game::ClientGame<'_>", value = "&mut *self" }]

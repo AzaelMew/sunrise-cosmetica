@@ -1,6 +1,6 @@
 # Cosmetica for Sunrise — architecture and module contracts
 
-Target: Sunrise Dev `ba1f24e4ad41246b558230aa665539dc768b1287` (dev-2026-11-26-ba1f24e), Minecraft 26.3.
+Target: Sunrise Dev `814d486a73389a36d02a4e5b1e04e43edd13a439` (dev-2026-12-02-814d486), Minecraft 26.3.
 Mod project: `cosmetica/` (native `.smod`, crate `mod-cosmetica`, lib name `mod_cosmetica`).
 Specs: `../cosmetica-ref/SPEC-protocol.md` (API, auth, data, textures, model, render math, nametags),
 `../cosmetica-ref/SPEC-features.md` (screens/settings), `../cosmetica-ref/SPEC-sunrise.md` (engine API map).
@@ -11,7 +11,7 @@ Java originals (read-only): `../cosmetica-ref/cosmetica-core`, `../Cosmetica-2`,
 - A player `EntityRenderLayer` can draw `BlockEntityDrawContext::textured_quad(rt, corners, uv, tint)` with a
   dynamic texture (`create_dynamic_texture` in `client_tick_post`, `render_assets().entity_cutout(id)`).
 - HTTPS with `ureq 2` (`tls`) works from a worker thread inside the game.
-- Layer frame -> vanilla model space: `draw.scale([1,-1,-1]); draw.translate([0,-1.501,0]);` then for each part
+- Layer frame -> vanilla model space: `draw.scale([0.9375,-0.9375,-0.9375]); draw.translate([0,-1.501,0]);` then for each part
   from the root down: `translate(pose.xyz/16)`, `rotate z`, `rotate y`, `rotate x` (radians->degrees,
   `rotate_about(axis, deg, [0;3])`), `scale(pose.scale)`. After that the draw space is the part's local frame,
   in BLOCKS, vanilla orientation (y down, face of the head at -z, +x = the player's left).
@@ -30,8 +30,10 @@ Pure modules (no `mod_api` import; unit-tested with plain `cargo test`):
 
 Engine-facing modules (integrator): `lib.rs` (Hooks), `store.rs` (per-player state, worker pool, uploads,
 disk cache), `render.rs` (layer), `nametag.rs`, `ui/*`, `auth.rs` (the login handshake), `live.rs` (the
-Africa websocket), `session.rs` (the opt-in sign-in state machine, JWT persistence, live event pump) and
-`mixins/session_offer.rs` (hands `sunrise_client::auth::current()` to `session::offer` once per frame).
+Africa websocket), `session.rs` (the opt-in sign-in state machine, JWT persistence, live event pump),
+`equipment.rs` (worn armour read from the frame's render state, plus the shoulder parrots one mixin
+publishes) and `mixins/` (one HEAD on `remote_mob_data::apply` for shoulder metadata, and
+`session_offer.rs` + `skin_page.rs` on `finish_render_frame`).
 
 ## Shared geometry conventions (all pure modules)
 

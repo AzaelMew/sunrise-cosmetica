@@ -1175,7 +1175,7 @@ fn init_form(screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets, step: Ste
                 s.public = !s.public;
                 s.public
             };
-            button.label = tr_args(
+            button.message = tr_args(
                 "button.createNewOutfit.searchable",
                 "Public: %s",
                 vec![yes_no(on)],

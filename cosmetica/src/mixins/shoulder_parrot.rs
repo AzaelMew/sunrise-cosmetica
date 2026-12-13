@@ -1,17 +1,16 @@
-// HEAD of `Game::apply_set_entity_data_entry`, before the entry is applied.
-// The client keeps `Player.DATA_SHOULDER_LEFT`/`_RIGHT` (19 and 20) only for
-// its own player, so a remote player's parrot would be dropped; record it here
-// instead. One entry per call, and the value is a variant id (0 = no parrot).
-fn shoulder_metadata(id: i32, entry: &(u8, i32, Value)) -> () {
-    let (index, _, value) = entry;
-    if *index != 19 && *index != 20 {
-        return;
+// HEAD of `remote_mob_data::apply`: the client's one per-entity metadata path, before the
+// values are applied. The client keeps `Player.DATA_SHOULDER_LEFT`/`_RIGHT` (19 and 20) only
+// for its own player, so a remote player's parrot would be dropped; record it here instead.
+// `m.core.id` is the network id every other part of the mod keys on (the mob index is keyed by
+// it). One call per SetEntityData batch, and the value is a variant id (0 = no parrot).
+fn shoulder_metadata(m: &mut Mob, values: &[(u8, i32, Value)]) -> () {
+    for (index, _, value) in values {
+        if *index != 19 && *index != 20 {
+            continue;
+        }
+        let Value::Id(variant) = value else {
+            continue;
+        };
+        mod_cosmetica::equipment::publish_shoulder(m.core.id, *index == 19, *variant > 0);
     }
-    let Value::Id(variant) = value else {
-        return;
-    };
-    let Ok(entity) = u32::try_from(id) else {
-        return;
-    };
-    mod_cosmetica::equipment::publish_shoulder(entity, *index == 19, *variant > 0);
 }

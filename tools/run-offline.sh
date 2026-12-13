@@ -11,7 +11,7 @@ cp -n /home/azael/.local/share/sunrise/game/instances/cosmetica-test/sunrise-mod
 cp -n /home/azael/.local/share/sunrise/game/instances/cosmetica-test/options.txt $H/ 2>/dev/null
 V=$(python3 -c "import json;print(json.load(open('/home/azael/.local/share/sunrise/launcher/instances.json'))['instances']['cosmetica-test']['version'])")
 R=/home/azael/.local/share/sunrise/launcher/versions/$V
-RES=$(ls -d /home/azael/.local/share/sunrise/launcher/versions/dev-2026-11-26-ba1f24e/.local/launcher-prepared/*/resources | head -1)
+RES=$(ls -d /home/azael/.local/share/sunrise/launcher/versions/dev-2026-12-02-814d486/.local/launcher-prepared/*/resources | head -1)
 rm -f $S/ctl$SLOT.sock
 cd $H
 exec env -i HOME=/home/azael USER=azael PATH=/usr/local/bin:/usr/bin:/bin DISPLAY=$DISP XAUTHORITY=$XA \

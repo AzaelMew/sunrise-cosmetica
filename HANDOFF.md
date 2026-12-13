@@ -8,8 +8,10 @@ library `cosmetica-core`) to **Sunrise**, a Minecraft 26.3 client written in Rus
 talks to Cosmetica's **real** servers: API `https://api.cloaks.gg` (the base URL in cosmetica-core's own code), CDN
 `https://cdn.cosmetica.cc`, auth `https://auth-1.cosmetica.cc`, plus Mojang's session join.
 
-- Pinned build: Sunrise **Dev `ba1f24e4ad41246b558230aa665539dc768b1287`** (`dev-2026-11-26-ba1f24e`). That is the
-  build the owner's `sunrise` profile plays. A new Dev/Nightly needs a re-pin + rebuild, and the mixins must be re-checked.
+- Pinned build: Sunrise **Dev `814d486a73389a36d02a4e5b1e04e43edd13a439`** (`dev-2026-12-02-814d486`, the newest
+  published Dev as of 2026-12-13). That is the build the owner's `sunrise` profile plays. A new Dev/Nightly needs a
+  re-pin (`cargo sunrise-mod pin <sha>`) + rebuild, and the mixins must be re-checked: this build moved the client's
+  gameplay into `sunrise_client_gameplay` and closed several old mixin targets (see "Mixin route" below).
 - License: Apache-2.0 (from upstream), `NOTICE` credits Cosmetica, `cosmetica/icon.png` is Cosmetica's icon.
 
 ## Layout
@@ -28,9 +30,9 @@ cosmetica/             the mod project (sunrise-mod.toml, Cargo.toml, src/, asse
   src/cape.rs          vanilla cape/elytra geometry + cape physics
   src/auth.rs, live.rs Cosmetica login (Mojang join + RSA) and the live-update websocket
   src/session.rs       login state machine (opt-in), JWT persisted 0600 in <config>/cosmetica/session.json
-  src/equipment.rs     remote players' armour/parrots (filled by mixins)
+  src/equipment.rs     worn armour (read from the frame's `EntityRenderState`) + remote players' parrot slots
   src/settings.rs      local settings.json + /cosmetica commands
-  src/mixins/*.rs      [[native.mixin]] helpers (session-offer, remote-equipment x3, skin-page)
+  src/mixins/*.rs      [[native.mixin]] helpers (remote-shoulder-parrot, session-offer, skin-page)
   src/ui/              menus: home, browse, wardrobe(+dialogs), style (nametag), capes (cape services +
                        cloud settings), settings_screen, wheel (outfit wheel), sniper (middle-click inspect),
                        account.rs (shared signed-in user), hooks.rs (dispatch), mod.rs (run_job, Screen enum)
@@ -44,12 +46,15 @@ probe/                 first rendering probe (gitignored)
 ```
 
 ## Build / install / test
-- Mod tool for this pin: `~/.local/opt/sunrise-mod-tool-ba1f24e/cargo-sunrise-mod` (signature-verified from
-  `sdk-ba1f24e…`). Use `tools/smod.sh <check|build>` (adds it to PATH and serialises through `flock`).
-- Unit tests: `cd cosmetica && CARGO_BUILD_JOBS=4 cargo test -q` → **208 passed** at HEAD.
+- Mod tool for this pin: `~/.local/opt/sunrise-mod-tool-814d486/cargo-sunrise-mod` (signature-verified from
+  `sdk-814d486a73…`). Use `tools/smod.sh <check|build>` (adds it to PATH and serialises through `flock`).
+- Unit tests: `cd cosmetica && CARGO_BUILD_JOBS=4 cargo test -q` → **276 passed, 3 ignored** at HEAD.
 - `tools/rebuild.sh`: build `.smod`, copy into profile **Cosmetica Test** (`cosmetica-test`, game dir
   `~/.local/share/sunrise/game/instances/cosmetica-test`), run the launcher's `native-build`. Output:
   `cosmetica/target/sunrise-mod/cosmetica.smod`. Fails with "profile is in use" while that profile's client runs.
+  The profile's base is switched with `sunrise-launcher switch dev-2026-12-02-814d486 --profile cosmetica-test`
+  (it asks on a TTY; run it through `script -qec …` when driving it from an agent shell, and move the untrusted
+  `.smod` out first if it refuses to build untrusted code during the switch).
 - Test displays: private Xvnc `:23` (1600x900, auth `~/.hermes/cache/scratch/cosx/xauth`) and `:24` (auth `xauth2`).
   Never the owner's desktop. Mute each client's audio (`ctl.sh mute`).
 - `tools/run-test.sh` = signed-in client (account **Azael_Nya**, owner-approved for testing) in world `cosprobe` on `:23`,
@@ -62,7 +67,30 @@ probe/                 first rendering probe (gitignored)
 - `COSMETICA_DEBUG_AS=<name>` (test-only) makes the local player use another player's cosmetics;
   `COSMETICA_DEBUG_POSE=1` logs body-part poses. Both are inert unless set. Consider removing before release.
 
+## Mixin route on this pin (`814d486`)
+The client's gameplay moved out of `sunrise_client::game` into `sunrise_client_gameplay::game`, and the
+mod tool's `pin` reports every old target as `missing`. Four old targets are now *closed* to mixins on this
+build (all refused as `E_MIXIN_NOT_REPLACEABLE`: `client_tick_steps`, `apply_set_equipment_packet`,
+`apply_set_entity_data_entry`, `remove_entities`, and `apply_packet`/`handle_packet` above them because their
+`impl` is `cfg`-gated), so the mod uses these instead:
+
+| need | route on `814d486` |
+|---|---|
+| worn armour (hide-with-helmet/chest/legs/boots, elytra) | `EntityRenderState::head_equipment()`/`chest_…`/`legs_…`/`feet_…`, read per frame in `render::plan` (elytra = the chest item key `minecraft:elytra`, resolved once in `client_tick_post` via `host.item_keys()` and dropped on `client_resources_reloaded`) |
+| parrot on a remote shoulder | HEAD on `sunrise_client_gameplay::game::client_side::remote_mob_data::apply` (`m: &mut Mob`, `values`), keyed by `m.core.id` (the network id) |
+| forgetting a removed entity | the `entity_leave_level` hook (now both-sided; the client fires it per dropped tracked entity with the network id) |
+| the Minecraft session + opening a vanilla options page | HEAD on `sunrise_client_gameplay::game::native_hooks::render_frame_post::crate::game::ClientGame<'_>::finish_render_frame` (once per rendered frame, menus included, `&mut self`) |
+
+Other API drift fixed at the same time: `create_dynamic_texture` gained `mip_levels` (pass `1`),
+`screen_*` input hooks take `&mut dyn ClientHost` (render/init hooks stay `&dyn`), and
+`ButtonState.label` became `.message`. The full migration guide is in the engine checkout:
+`docs/modding/src/how-to/native-mods/17-moving-to-the-gameplay-crates.md`.
+
 ## Verified in game (screenshots in `~/.hermes/cache/scratch/cosx/`)
+- On Dev `814d486` (build `native-814d486-e0eb974303d7`, checked 2026-12-13): the signed-in client loads the mod
+  (`[Cosmetica] restored the Cosmetica session`, `live updates connected`), own cosmetics draw in third person
+  (cat ears, cape, tail), the pause menu's "Cosmetica..." button opens Home with the 3D preview, outfit name,
+  Cloak/Elytra switch and the accessory rows (screenshots `f5.png`, `home.png`).
 - Accessories on other players, hats/shoulder buddies/back bling, animated textures, positions match Cosmetica's renders.
 - Capes (incl. HD + animated) and elytras with Cosmetica textures; vanilla cape/wings kept for players without one.
 - Player model 0.9375 scale applied (capes/elytras were 6.7 % too big before).
@@ -140,9 +168,18 @@ list when a test changed it; `ctl` clicks land on GUI pixels × 2 (the window is
 1280x720 px) and `tools/xclick.sh X Y` clicks a window pixel.
 
 ## Running right now (scratch, mine)
-- Xvnc `:23` and `:24`.
-- Offline test server (pid 571082 launcher, port 25599).
-- Signed-in test client: launcher pid 624842, client pid 625269 on `:23`, version `native-ba1f24e-406aeee63b64`.
+- Nothing: the 2026-12-13 check closed its Xvnc `:23` and test client. The stale PIDs listed in earlier handoffs
+  (offline server, `:24`) are gone.
+
+## Test-profile / owner-profile state (2026-12-13)
+- `cosmetica-test` is on base `dev-2026-12-02-814d486` and plays native build `native-814d486-e0eb974303d7`
+  (`native-mods.json`: base `dev-2026-12-02-814d486`, `left_out: []`, mod `cosmetica` + `sunrise_patch`).
+- The owner's own `sunrise` profile is on base `dev-2026-12-02-814d486` and now plays
+  `native-814d486-e0eb974303d7` (`left_out: []`, mod `cosmetica`); the owner approved installing it on 2026-12-13.
+  Its shared `game/sunrise-native-mods/cosmetica.smod` matches the built artifact (sha256 `d21c7c0a…`) and
+  `game/sunrise-mods.txt` carries `mod.cosmetica:true` again — the game drops that line when no build lists the mod,
+  so re-add it after any base change. `mod.draimhorizon:true` is still missing from the same file (a separate mod,
+  not touched here).
 
 ## Pitfalls learned (also in skill `horizon-trait-mod-dev` → `references/sunrise-player-rendering.md`)
 - Layer frame → model space: `scale(0.9375,-0.9375,-0.9375)` then `translate(0,-1.501,0)`, then compose part poses.

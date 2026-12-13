@@ -159,7 +159,7 @@ pub fn screen_render_pre(host: &dyn ClientHost, draw: &mut dyn DrawContext, scre
 
 /// `screen_mouse_button_pressed_pre`: the wheel's hit test. Mounted widgets handle the rest.
 pub fn screen_mouse_button_pressed_pre(
-    _host: &dyn ClientHost,
+    _host: &mut dyn ClientHost,
     event: &mut ScreenMouseButtonPressedPreEvent<'_>,
 ) -> Flow {
     if event.screen.mod_screen != Some(MOD_ID) {
@@ -186,7 +186,7 @@ pub fn screen_mouse_button_pressed_pre(
 /// (Java `RotatableGUIPlayer.mouseMoved`). It fires for every move, button or not, so a view's own
 /// rotation decides whether anything happens. Never cancelled: the screen's hover and drag
 /// handling still has to run.
-pub fn screen_mouse_moved_pre(_host: &dyn ClientHost, event: &mut ScreenMouseMovedPreEvent<'_>) -> Flow {
+pub fn screen_mouse_moved_pre(_host: &mut dyn ClientHost, event: &mut ScreenMouseMovedPreEvent<'_>) -> Flow {
     if event.screen.mod_screen != Some(MOD_ID) {
         return Flow::Continue;
     }
@@ -206,7 +206,7 @@ pub fn screen_mouse_moved_pre(_host: &dyn ClientHost, event: &mut ScreenMouseMov
 /// preview keeps the yaw it was left at. Never cancelled: a release the screen took ends the drag
 /// or scroll it began.
 pub fn screen_mouse_button_released_pre(
-    _host: &dyn ClientHost,
+    _host: &mut dyn ClientHost,
     event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
 ) -> Flow {
     if event.screen.mod_screen != Some(MOD_ID) {
@@ -224,7 +224,7 @@ pub fn screen_mouse_button_released_pre(
 }
 
 /// `screen_key_pressed_pre`: keys for the views that take them (search fields, Escape-back).
-pub fn screen_key_pressed_pre(host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
+pub fn screen_key_pressed_pre(host: &mut dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
     if event.screen.mod_screen != Some(MOD_ID) {
         return Flow::Continue;
     }
@@ -256,7 +256,7 @@ pub fn screen_key_pressed_pre(host: &dyn ClientHost, event: &mut ScreenKeyPresse
 
 /// `screen_mouse_scrolled_pre`: page the wheel with the mouse wheel (Java: three ways to page).
 pub fn screen_mouse_scrolled_pre(
-    _host: &dyn ClientHost,
+    _host: &mut dyn ClientHost,
     event: &mut ScreenMouseScrolledPreEvent<'_>,
 ) -> Flow {
     if event.screen.mod_screen != Some(MOD_ID) {

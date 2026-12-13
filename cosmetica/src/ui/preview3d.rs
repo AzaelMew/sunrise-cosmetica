@@ -163,7 +163,7 @@ pub fn pump(host: &mut dyn ClientHost) {
         (w, h, hash, st.pixels.clone())
     };
     let id = texture_id();
-    let result = match host.create_dynamic_texture(&id, w, h, &pixels) {
+    let result = match host.create_dynamic_texture(&id, w, h, 1, &pixels) {
         Ok(()) => Ok(()),
         // The id is ours already: `update` re-makes it under the same id, at a new size too.
         Err(mod_api::DynamicTextureError::NameTaken) => {

@@ -80,6 +80,14 @@ fn plan(entity: &EntityRenderState) -> Option<Plan> {
     if info.local && !st.settings.show_own {
         return None;
     }
+    // Worn armour rides on the frame's own render state, so the hide-with-armour flags are read
+    // here (a helmet another player wears must hide the hat in this frame).
+    let worn = crate::equipment::worn(entity);
+    info.head = worn.head;
+    info.chest = worn.chest;
+    info.elytra = worn.elytra;
+    info.legs = worn.legs;
+    info.feet = worn.feet;
     if info.local && st.preview_show_elytra {
         info.elytra = true;
         info.chest = true;

@@ -109,7 +109,7 @@ fn apply_results(host: &mut dyn ClientHost) {
                             decoded
                         };
                         let (w, h) = (decoded.image.width, decoded.image.height);
-                        let up = host.create_dynamic_texture(&entry.id, w, h, &decoded.image.data);
+                        let up = host.create_dynamic_texture(&entry.id, w, h, 1, &decoded.image.data);
                         let up = match up {
                             Err(DynamicTextureError::NameTaken) => {
                                 host.update_dynamic_texture(&entry.id, w, h, &decoded.image.data)
@@ -161,7 +161,7 @@ pub fn bg_id() -> Identifier {
 fn ensure_background(host: &mut dyn ClientHost) {
     let mut st = store();
     if !st.bg_created {
-        match host.create_dynamic_texture(&bg_id(), 1, 1, &[0, 0, 0, 0x40]) {
+        match host.create_dynamic_texture(&bg_id(), 1, 1, 1, &[0, 0, 0, 0x40]) {
             Ok(()) | Err(DynamicTextureError::NameTaken) => st.bg_created = true,
             Err(_) => return,
         }
@@ -196,15 +196,10 @@ fn read_entities(host: &mut dyn ClientHost) {
         // ticks, swim amount, wing angles, velocity): keep a mirror, stepped once per game tick
         // from the same inputs. An entity without a handle this tick keeps its last state.
         info.anim = previous_anim.get(id).copied().unwrap_or_default();
-        // The mixin helpers publish every entity's slots (`equipment.rs`); the API below
-        // only knows this window's own player.
+        // A parrot on a shoulder is packet state with no public read (`equipment.rs`); worn
+        // armour comes with each frame's render state and is read in `render::plan`.
         let reported = equipment::get(*id);
         if let Some(eq) = reported {
-            info.head = eq.head;
-            info.chest = eq.chest;
-            info.elytra = eq.elytra;
-            info.legs = eq.legs;
-            info.feet = eq.feet;
             info.parrot_left = eq.parrot_left;
             info.parrot_right = eq.parrot_right;
         }
@@ -219,7 +214,7 @@ fn read_entities(host: &mut dyn ClientHost) {
             let fall_flying = api_glide.unwrap_or(pose == Some("fall_flying"));
             let velocity = match (*local, e.position(h), e.previous_position(h)) {
                 (false, Some(now), Some(start)) => std::array::from_fn(|i| now[i] - start[i]),
-                _ => e.velocity(h).unwrap_or([0.0; 3]),
+                _ => e.delta_movement(h).unwrap_or([0.0; 3]),
             };
             info.anim.advance(cape::AnimInput {
                 tick_count: e.tick_count(h),
@@ -312,6 +307,8 @@ impl Hooks for Mod {
     }
 
     fn client_resources_reloaded(&self, context: &dyn ClientReloadHost, _event: &mut ClientResourcesReloadedEvent) {
+        // Item keys are re-made by a reload: the cached elytra key is stale.
+        equipment::clear_keys();
         let mut st = store();
         st.reload_generation += 1;
         let assets = context.render_assets();
@@ -395,6 +392,8 @@ impl Hooks for Mod {
             }
         }
         read_entities(host);
+        // `worn` runs in a draw callback, which has no host: resolve the elytra key here, once.
+        equipment::resolve_elytra(&*host);
         session::restore(host);
         session::pump(host);
         apply_results(host);
@@ -430,7 +429,7 @@ impl Hooks for Mod {
 
     fn screen_mouse_button_pressed_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
         ui::hooks::screen_mouse_button_pressed_pre(host, event)
@@ -438,23 +437,23 @@ impl Hooks for Mod {
 
     fn screen_mouse_button_released_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
     ) -> Flow {
         ui::hooks::screen_mouse_button_released_pre(host, event)
     }
 
-    fn screen_mouse_moved_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseMovedPreEvent<'_>) -> Flow {
+    fn screen_mouse_moved_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenMouseMovedPreEvent<'_>) -> Flow {
         ui::hooks::screen_mouse_moved_pre(host, event)
     }
 
-    fn screen_key_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
+    fn screen_key_pressed_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
         ui::hooks::screen_key_pressed_pre(host, event)
     }
 
     fn screen_mouse_scrolled_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenMouseScrolledPreEvent<'_>,
     ) -> Flow {
         ui::hooks::screen_mouse_scrolled_pre(host, event)
@@ -472,13 +471,20 @@ impl Hooks for Mod {
 
     fn client_level_unload(&self, _host: &mut dyn ClientHost, _event: &mut ClientLevelUnloadEvent<'_>) {
         // The old level's entity ids mean nothing in the new one. (Per-entity removal
-        // also arrives as `remove_entities`, but a disconnect need not send it.)
+        // also arrives as `entity_leave_level`, but a disconnect need not send it.)
         equipment::clear();
         let mut st = store();
         st.entities.clear();
         st.remote_equipment.clear();
         drop(st);
         render::clear_motions();
+    }
+
+    fn entity_leave_level(&self, _host: HostSide, event: &mut EntityLeaveLevelEvent<'_>) {
+        // The client fires this for every tracked entity it drops (a despawn, a chunk unload, a
+        // dimension change): forget what packets said about its shoulders. `entity` is the
+        // network id, the same one the shoulder helper publishes under.
+        equipment::forget(event.entity);
     }
 
     fn register_client_commands(&self, _host: &mut dyn ClientHost, event: &mut RegisterClientCommandsEvent<'_>) {
