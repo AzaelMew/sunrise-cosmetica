@@ -226,17 +226,6 @@ fn read_entities(host: &mut dyn ClientHost) {
                 in_water: e.is_in_water(h).unwrap_or(false),
                 velocity,
             });
-            if *local {
-                let slot = |slot: EquipmentSlot| -> Option<String> {
-                    living.with_equipment(h, slot, |v| v.item()).and_then(|k| k.id(h).map(str::to_owned))
-                };
-                let chest = slot(EquipmentSlot::Chest);
-                info.head = slot(EquipmentSlot::Head).is_some();
-                info.elytra = chest.as_deref().is_some_and(|i| i.ends_with("elytra"));
-                info.chest = chest.is_some();
-                info.legs = slot(EquipmentSlot::Legs).is_some();
-                info.feet = slot(EquipmentSlot::Feet).is_some();
-            }
         }
         infos.push((*id, info, reported));
     }
@@ -480,11 +469,14 @@ impl Hooks for Mod {
         render::clear_motions();
     }
 
-    fn entity_leave_level(&self, _host: HostSide, event: &mut EntityLeaveLevelEvent<'_>) {
+    fn entity_leave_level(&self, host: HostSide, event: &mut EntityLeaveLevelEvent<'_>) {
         // The client fires this for every tracked entity it drops (a despawn, a chunk unload, a
         // dimension change): forget what packets said about its shoulders. `entity` is the
-        // network id, the same one the shoulder helper publishes under.
-        equipment::forget(event.entity);
+        // network id, the same one the shoulder helpers publish under. The hook also fires on an
+        // integrated server, whose removals are not the client's.
+        if let HostSide::Client(_) = host {
+            equipment::forget(event.entity);
+        }
     }
 
     fn register_client_commands(&self, _host: &mut dyn ClientHost, event: &mut RegisterClientCommandsEvent<'_>) {

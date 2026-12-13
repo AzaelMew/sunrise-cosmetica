@@ -32,7 +32,7 @@ cosmetica/             the mod project (sunrise-mod.toml, Cargo.toml, src/, asse
   src/session.rs       login state machine (opt-in), JWT persisted 0600 in <config>/cosmetica/session.json
   src/equipment.rs     worn armour (read from the frame's `EntityRenderState`) + remote players' parrot slots
   src/settings.rs      local settings.json + /cosmetica commands
-  src/mixins/*.rs      [[native.mixin]] helpers (remote-shoulder-parrot, session-offer, skin-page)
+  src/mixins/*.rs      [[native.mixin]] helpers (remote-shoulder-parrot, own-shoulders, session-offer, skin-page)
   src/ui/              menus: home, browse, wardrobe(+dialogs), style (nametag), capes (cape services +
                        cloud settings), settings_screen, wheel (outfit wheel), sniper (middle-click inspect),
                        account.rs (shared signed-in user), hooks.rs (dispatch), mod.rs (run_job, Screen enum)
@@ -76,9 +76,10 @@ build (all refused as `E_MIXIN_NOT_REPLACEABLE`: `client_tick_steps`, `apply_set
 
 | need | route on `814d486` |
 |---|---|
-| worn armour (hide-with-helmet/chest/legs/boots, elytra) | `EntityRenderState::head_equipment()`/`chest_…`/`legs_…`/`feet_…`, read per frame in `render::plan` (elytra = the chest item key `minecraft:elytra`, resolved once in `client_tick_post` via `host.item_keys()` and dropped on `client_resources_reloaded`) |
+| worn armour (hide-with-helmet/chest/legs/boots, elytra) | `EntityRenderState::head_equipment()`/`chest_…`/`legs_…`/`feet_…`, read per frame in `render::plan` (elytra = a chest item whose id path is `elytra`, any namespace; keys resolved once in `client_tick_post` via `host.item_keys()` and dropped on `client_resources_reloaded`) |
 | parrot on a remote shoulder | HEAD on `sunrise_client_gameplay::game::client_side::remote_mob_data::apply` (`m: &mut Mob`, `values`), keyed by `m.core.id` (the network id) |
-| forgetting a removed entity | the `entity_leave_level` hook (now both-sided; the client fires it per dropped tracked entity with the network id) |
+| parrot on your own shoulder | the own player is not in the mob index, so `apply` never sees it: HEAD on `finish_render_frame` reads `game.client.remote`'s `own_shoulders` and `entity_id` each frame (`own_shoulders.rs`) |
+| forgetting a removed entity | the `entity_leave_level` hook (now both-sided, so only `HostSide::Client` is acted on; the client fires it per dropped tracked entity with the network id) |
 | the Minecraft session + opening a vanilla options page | HEAD on `sunrise_client_gameplay::game::native_hooks::render_frame_post::crate::game::ClientGame<'_>::finish_render_frame` (once per rendered frame, menus included, `&mut self`) |
 
 Other API drift fixed at the same time: `create_dynamic_texture` gained `mip_levels` (pass `1`),
@@ -96,7 +97,7 @@ Other API drift fixed at the same time: `create_dynamic_texture` gained `mip_lev
 - Player model 0.9375 scale applied (capes/elytras were 6.7 % too big before).
 - Gliding/swimming/spin: body tilt applied to accessories, capes, elytras (they used to stay upright).
 - Huge textures (e.g. MarlBerry's "shoji" cape 2048x20480) are downscaled instead of refused.
-- Hide-with-armour flags work on remote players (helmet hides the hat) via mixins on the equipment packet.
+- Hide-with-armour flags work on remote players (helmet hides the hat): on `814d486` they come from the frame's render state.
 - Name tags: lore line with icon + background above the name, icon left of the name, prefix/suffix.
 - Settings screen + pause/Options "Cosmetica..." button; middle-click inspector with real cosmetic names.
 - **Sign-in works live** (Mojang join → Cosmetica verify → JWT → live websocket "connected"); own cosmetics show.
@@ -187,7 +188,7 @@ list when a test changed it; `ctl` clicks land on GUI pixels × 2 (the window is
 - Java PoseStack ports: the first call is the outermost matrix factor.
 - Uuid/equipment on a client:
   - `EntityRef::uuid` is server-only; map names to uuids through the tab list.
-  - `with_equipment` works only for the local player; remote players' equipment comes from the mixins.
+  - `with_equipment` works only for the local player; everyone's worn armour comes from `EntityRenderState` (`equipment::worn`).
 - Workers (git worktrees) share `~/.cache/sunrise-mod/work/cosmetica`: always build through `tools/smod.sh`.
 - The API's Cloudflare returns 403 to Python's default UA; send a User-Agent.
 - Owner rules: delete = Trash (`gio trash`), English replies, GUI tests on private displays only, approvals before

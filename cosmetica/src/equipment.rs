@@ -5,10 +5,12 @@
 //! while drawing: no packet hook is needed, it is always the frame's own truth, and it covers a
 //! menu's copy of a player too.
 //!
-//! A parrot on another player's shoulder is packet state with no public read (the client keeps
-//! the two `Player.DATA_SHOULDER_*` slots), so one mixin helper (`src/mixins/shoulder_parrot.rs`,
-//! a HEAD on `remote_mob_data::apply`) publishes those two slots here. The client also fires
-//! `entity_leave_level` for every entity it drops, which is where [`forget`] is called from.
+//! A parrot on a player's shoulder is packet state with no public read (the client keeps the two
+//! `Player.DATA_SHOULDER_*` slots), so two mixin helpers publish them here: another player's from
+//! a HEAD on `remote_mob_data::apply` (`src/mixins/shoulder_parrot.rs`, which only sees entities in
+//! the mob index), and this window's own player's from the client's `own_shoulders`, read once per
+//! frame (`src/mixins/own_shoulders.rs`). The client also fires `entity_leave_level` for every
+//! entity it drops, which is where [`forget`] is called from.
 //!
 //! The map has its own small mutex, never the big store lock: the helper runs inside packet
 //! handling, which must not wait on a draw that holds the store. `Store::remote_equipment` is a
@@ -28,12 +30,12 @@ fn equipment() -> MutexGuard<'static, HashMap<u32, EntityEquipment>> {
     lock(MAP.get_or_init(Default::default))
 }
 
-/// `minecraft:elytra`'s key in this load's item table. A draw callback has no host to resolve it
-/// with, so it is resolved once from `client_tick_post` and forgotten on a resource reload (keys
-/// are re-made then).
-fn elytra_key() -> MutexGuard<'static, Option<ItemKey>> {
-    static KEY: Mutex<Option<ItemKey>> = Mutex::new(None);
-    lock(&KEY)
+/// Every elytra's key in this load's item table (`minecraft:elytra` and a mod's `othermod:elytra`).
+/// A draw callback has no host to resolve them with, so they are resolved once from
+/// `client_tick_post` and dropped on a resource reload.
+fn elytra_keys() -> MutexGuard<'static, Vec<ItemKey>> {
+    static KEYS: Mutex<Vec<ItemKey>> = Mutex::new(Vec::new());
+    lock(&KEYS)
 }
 
 fn lock<T>(mutex: &'static Mutex<T>) -> MutexGuard<'static, T> {
@@ -43,29 +45,36 @@ fn lock<T>(mutex: &'static Mutex<T>) -> MutexGuard<'static, T> {
     }
 }
 
-/// Resolve `minecraft:elytra`'s key from the item table; a no-op once it is known.
+/// Resolve the elytra keys from the item table; a no-op once they are known. The table is empty
+/// until it completes, and vanilla's elytra is always in it, so an empty list means "not yet".
 pub fn resolve_elytra(host: &dyn ClientHost) {
-    let mut key = elytra_key();
-    if key.is_some() {
+    let mut keys = elytra_keys();
+    if !keys.is_empty() {
         return;
     }
-    *key = host.item_keys().into_iter().find(|k| k.id(host) == Some("minecraft:elytra"));
+    *keys = host.item_keys().into_iter().filter(|k| k.id(host).is_some_and(is_elytra)).collect();
 }
 
-/// A resource reload re-makes item keys, so the resolved elytra key is stale.
+/// `minecraft:elytra` and any other namespace's elytra (`mod:elytra`); a plain
+/// `ends_with("elytra")` would also take a hypothetical `minecraft:not_an_elytra`.
+fn is_elytra(id: &str) -> bool {
+    id.rsplit_once(':').is_some_and(|(_, path)| path == "elytra")
+}
+
+/// Drop the resolved elytra keys; the next `client_tick_post` resolves them again.
 pub fn clear_keys() {
-    *elytra_key() = None;
+    elytra_keys().clear();
 }
 
 /// Which armour slots this frame's `state` carries (`HumanoidAccessoriesLayer.canRenderAccessory`:
-/// `hasItemInSlot` per slot; an elytra is the chest item whose key is `minecraft:elytra`, the only
-/// chest item in 26.3 that draws wings).
+/// `hasItemInSlot` per slot; an elytra is a chest item whose id path is `elytra`, as the only
+/// chest item in 26.3 that draws wings is `minecraft:elytra`).
 pub fn worn(state: &EntityRenderState) -> EntityEquipment {
     let chest = state.chest_equipment();
     EntityEquipment {
         head: state.head_equipment().is_some(),
         chest: chest.is_some(),
-        elytra: chest.is_some_and(|s| elytra_key().is_some_and(|key| s.item() == key)),
+        elytra: chest.is_some_and(|s| elytra_keys().contains(&s.item())),
         legs: state.legs_equipment().is_some(),
         feet: state.feet_equipment().is_some(),
         ..EntityEquipment::default()
@@ -82,6 +91,16 @@ pub fn publish_shoulder(entity: u32, left: bool, present: bool) {
     } else {
         entry.parrot_right = present;
     }
+}
+
+/// Both of this window's own player's shoulders at once, as the client keeps them
+/// (`own_shoulders`): its metadata never reaches `remote_mob_data::apply`, which runs only for
+/// entities in the mob index, so the per-frame helper publishes it from there instead.
+pub fn publish_shoulders(entity: u32, left: bool, right: bool) {
+    let mut map = equipment();
+    let entry = map.entry(entity).or_default();
+    entry.parrot_left = left;
+    entry.parrot_right = right;
 }
 
 /// The entity left the level (server removal, or the whole level went away).
@@ -120,17 +139,26 @@ mod tests {
         assert!(get(id).is_none());
     }
 
+    // Each test uses its own id and never calls `clear()`: the tests share the one global map and
+    // run in parallel, so wiping it would race with the others.
+
     #[test]
-    fn an_unknown_entity_has_no_equipment() {
-        assert!(get(0xFFFF_0002).is_none());
-        assert!(get(0xFFFF_0003).is_none());
+    fn own_shoulders_are_set_together() {
+        let id = 0xFFFF_0002;
+        publish_shoulders(id, false, true);
+        assert_eq!(get(id), Some(EntityEquipment { parrot_right: true, ..Default::default() }));
+        publish_shoulders(id, true, false);
+        assert_eq!(get(id), Some(EntityEquipment { parrot_left: true, ..Default::default() }));
+        forget(id);
+        assert!(get(id).is_none());
     }
 
     #[test]
-    fn a_new_level_forgets_everything() {
-        publish_shoulder(0xFFFF_0004, false, true);
-        assert!(get(0xFFFF_0004).is_some());
-        clear();
-        assert!(get(0xFFFF_0004).is_none());
+    fn elytra_ids_in_any_namespace() {
+        assert!(is_elytra("minecraft:elytra"));
+        assert!(is_elytra("othermod:elytra"));
+        assert!(!is_elytra("minecraft:not_an_elytra"));
+        assert!(!is_elytra("minecraft:elytra_wing"));
+        assert!(!is_elytra("elytra"));
     }
 }

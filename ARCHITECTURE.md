@@ -31,9 +31,9 @@ Pure modules (no `mod_api` import; unit-tested with plain `cargo test`):
 Engine-facing modules (integrator): `lib.rs` (Hooks), `store.rs` (per-player state, worker pool, uploads,
 disk cache), `render.rs` (layer), `nametag.rs`, `ui/*`, `auth.rs` (the login handshake), `live.rs` (the
 Africa websocket), `session.rs` (the opt-in sign-in state machine, JWT persistence, live event pump),
-`equipment.rs` (worn armour read from the frame's render state, plus the shoulder parrots one mixin
-publishes) and `mixins/` (one HEAD on `remote_mob_data::apply` for shoulder metadata, and
-`session_offer.rs` + `skin_page.rs` on `finish_render_frame`).
+`equipment.rs` (worn armour read from the frame's render state, plus the shoulder parrots two mixins
+publish) and `mixins/` (one HEAD on `remote_mob_data::apply` for other players' shoulder metadata, and
+`session_offer.rs` + `own_shoulders.rs` + `skin_page.rs` on `finish_render_frame`).
 
 ## Shared geometry conventions (all pure modules)
 

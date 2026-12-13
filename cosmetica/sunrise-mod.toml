@@ -39,6 +39,15 @@ target = "sunrise_client_gameplay::game::native_hooks::render_frame_post::crate:
 kind = "HEAD"
 helper = "src/mixins/session_offer.rs"
 
+# `HIDE_WITH_PARROT` on this window's own player: its shoulders live in `Remote::own_shoulders`,
+# never in `remote_mob_data::apply` (the own player is not in the mob index).
+[[native.mixin]]
+id = "own-shoulders"
+target = "sunrise_client_gameplay::game::native_hooks::render_frame_post::crate::game::ClientGame<'_>::finish_render_frame"
+kind = "HEAD"
+helper = "src/mixins/own_shoulders.rs"
+bindings = [{ name = "game", ty = "&crate::game::ClientGame<'_>", value = "&*self" }]
+
 [[native.mixin]]
 id = "skin-page"
 target = "sunrise_client_gameplay::game::native_hooks::render_frame_post::crate::game::ClientGame<'_>::finish_render_frame"
